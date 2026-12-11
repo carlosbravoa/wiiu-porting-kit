@@ -5,4 +5,10 @@
 #define WIIUKIT_HOOKS_H
 #include "wiiukit.h"
 #define SDL_RenderPresent wk_SDL_RenderPresent
+/* Logged on the console, to see how far a game gets when it is closed. */
+#ifdef __WIIU__
+#define SDL_CloseAudioDevice wk_SDL_CloseAudioDevice
+#define SDL_CloseAudio wk_SDL_CloseAudio
+#define SDL_Quit wk_SDL_Quit
+#endif
 #endif

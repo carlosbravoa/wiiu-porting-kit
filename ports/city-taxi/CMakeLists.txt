@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Wii U port of Pastel Taxi (low-poly-city-taxi). The game's sources are
 # compiled as-is from its own repository; nothing there is modified.
-set(GAME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../low-poly-city-taxi" CACHE PATH "low-poly-city-taxi checkout")
+set(GAME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../low-poly-city-taxi-wiiu" CACHE PATH "Pastel Taxi Wii U fork (branch wiiu of low-poly-city-taxi)")
 get_filename_component(GAME_DIR "${GAME_DIR}" ABSOLUTE)
 include(${CMAKE_CURRENT_SOURCE_DIR}/../../kit/wiiukit.cmake)
 

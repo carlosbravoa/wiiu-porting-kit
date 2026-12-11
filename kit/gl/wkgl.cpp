@@ -49,6 +49,11 @@
 
 #define WKLOG(...) OSReport("wkgl: " __VA_ARGS__)
 
+// SDL's Wii U video driver turns MEM1 (32 MB of fast embedded memory) into a heap while
+// the app has the screen, and destroys it when the console takes the screen away.
+extern "C" void *WIIU_GfxHeap_MEM1Alloc(uint32_t align, uint32_t size);
+extern "C" void WIIU_GfxHeap_MEM1Free(void *block);
+
 // GPU timestamps (in libwut, not declared in its headers).
 extern "C" void GX2SampleBottomGPUCycle(uint64_t *result);
 extern "C" OSTime GX2GPUTimeToCPUTime(uint64_t gpuTime);
@@ -66,6 +71,11 @@ namespace {
 // The size drawn into: the TV's own resolution (1920x1080 when the console is set to 1080p),
 // or 1280x720 when the content holds a file named wkgl-720p.
 int FB_W = 1280, FB_H = 720;
+// The size actually drawn into, when lower: the game still sees FB_W x FB_H (viewport and
+// scissor are scaled) and the console scales the picture up to the screen. Pixel work is
+// most of a 3D game's GPU time, so 720p on a 1080p TV costs well under half. Set by a
+// content file wkgl-res holding a height (720, 900...), or live with `remote set res H`.
+int RT_W = 1280, RT_H = 720;
 const int MAX_ATTRIBS = 16;
 
 // ---- objects ----------------------------------------------------------------
@@ -73,7 +83,7 @@ const int MAX_ATTRIBS = 16;
 struct Buffer {
     void *data = nullptr;
     size_t size = 0;
-    bool drawn = false; // referenced by a draw the GPU may not have run yet
+    unsigned drawnTag = 0; // the last frame (tag) that drew from it: see inFlight()
 };
 
 struct Attrib {
@@ -122,6 +132,7 @@ struct Texture {
     GLenum minFilter = GL_NEAREST_MIPMAP_LINEAR, magFilter = GL_LINEAR, wrapS = GL_REPEAT, wrapT = GL_REPEAT;
     GLenum compareMode = GL_NONE, compareFunc = GL_LEQUAL;
     bool isDepth = false;
+    unsigned drawnTag = 0; // the last frame (tag) that sampled it
 };
 
 struct Framebuffer {
@@ -186,6 +197,9 @@ struct State {
     GX2ContextState *ctx = nullptr;
     GX2ColorBuffer color{};
     GX2DepthBuffer depth{};
+    GX2ColorBuffer resolve{}; // the multisampled colour buffer, resolved for the screen
+    int aa = 1;               // samples per pixel: 1, 2 or 4
+    bool colorMem1 = false, depthMem1 = false, auxMem1 = false, resolveMem1 = false;
     bool scanEnabled = false;
     int swapInterval = 1;
 
@@ -208,6 +222,11 @@ struct State {
     // made until it is given back, or the release never completes and the console hangs.
     bool background = false;
     unsigned frame = 0;
+    // The GPU draws frame N while the CPU builds frame N+1. A frame's tag is frame + 1;
+    // every frame up to `completed` has finished on the GPU, so storage it used is free.
+    unsigned completed = 0;
+    OSTime prevSubmit = 0; // GX2 timestamp at the end of the previous frame's commands
+    int lastRes = 0, lastAa = 0; // the last `remote set res` / `aa` seen
 
     std::map<std::vector<uint32_t>, FetchShader *> fetchCache;
     FetchShader *lastFetch = nullptr;
@@ -219,9 +238,10 @@ struct State {
     // stats = log draws, vertices and GPU time every 5 s; tiny = clip every draw to 8x8
     // pixels (what is left is vertex and CPU cost); nofbo = skip draws into framebuffer
     // objects (shadow maps); nodraw = skip every draw.
-    struct { int stats, tiny, nofbo, nodraw; } dbg = {};
+    // fullsync = the old swap (CPU and GPU take turns), for comparison.
+    struct { int stats, tiny, nofbo, nodraw, fullsync; } dbg = {};
     struct { unsigned draws, fetchBuilds, fetchSwitches, frames; uint64_t verts, gpuNs, cpuNs; } st = {};
-    uint64_t *frameTs = nullptr; // GPU timestamps at the start and end of the frame
+    uint64_t *frameTs = nullptr; // GPU timestamps at the start and end of a frame: one cache line per frame, two frames
     OSTime statT0 = 0, frameT0 = 0;
 
     GLuint arrayBuffer = 0, vao = 0, program = 0;
@@ -261,32 +281,94 @@ void *gpuAlloc(size_t size, size_t align) {
 
 void retire(void *p) { if (p) S.retired[0].push_back(p); }
 
-void initSurfaceBuffers() {
-    GX2Surface &cs = S.color.surface;
+unsigned curTag() { return S.frame + 1; }
+uint64_t *frameStamps(unsigned tag) { return S.frameTs + (tag & 1) * 8; }
+bool inFlight(unsigned tag) { return tag > S.completed; } // the GPU may still read it
+
+// Wait until the GPU has run everything queued so far (rare: CPU writes into a texture
+// a queued draw still samples).
+void gpuIdle() {
+    if (!S.ready || S.background) return;
+    GX2DrawDone();
+    S.completed = curTag();
+}
+
+// Render targets live in MEM1 when they fit: every pixel drawn is read and written
+// there (colour, depth, blending), several times faster than main memory (MEM2).
+void *targetAlloc(uint32_t size, uint32_t align, bool *inMem1) {
+    void *p = WIIU_GfxHeap_MEM1Alloc(align, size);
+    *inMem1 = p != nullptr;
+    return p ? p : gpuAlloc(size, align);
+}
+void targetFree(void *p, bool inMem1) {
+    if (!p) return;
+    if (inMem1) WIIU_GfxHeap_MEM1Free(p);
+    else free(p);
+}
+void freeSurfaceBuffers() {
+    targetFree(S.color.surface.image, S.colorMem1);
+    targetFree(S.color.aaBuffer, S.auxMem1);
+    targetFree(S.depth.surface.image, S.depthMem1);
+    targetFree(S.resolve.surface.image, S.resolveMem1);
+    memset(&S.color, 0, sizeof S.color);
+    memset(&S.depth, 0, sizeof S.depth);
+    memset(&S.resolve, 0, sizeof S.resolve);
+}
+
+void initColorSurface(GX2ColorBuffer &cb, GX2AAMode aa, GX2SurfaceUse use) {
+    GX2Surface &cs = cb.surface;
     cs.dim = GX2_SURFACE_DIM_TEXTURE_2D;
-    cs.width = FB_W; cs.height = FB_H; cs.depth = 1; cs.mipLevels = 1;
+    cs.width = RT_W; cs.height = RT_H; cs.depth = 1; cs.mipLevels = 1;
     cs.format = GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8;
-    cs.aa = GX2_AA_MODE1X;
-    cs.use = GX2_SURFACE_USE_TEXTURE_COLOR_BUFFER_TV;
+    cs.aa = aa;
+    cs.use = use;
     cs.tileMode = GX2_TILE_MODE_DEFAULT;
-    S.color.viewNumSlices = 1;
+    cb.viewNumSlices = 1;
     GX2CalcSurfaceSizeAndAlignment(&cs);
-    GX2InitColorBufferRegs(&S.color);
-    cs.image = gpuAlloc(cs.imageSize, cs.alignment);
+    GX2InitColorBufferRegs(&cb);
+}
+
+// The screen's render targets: colour and depth at RT_W x RT_H with S.aa samples per
+// pixel. Multisampled, they are resolved every frame into S.resolve, which is shown.
+// MEM1 goes first to what is touched most: colour, depth, then the resolved copy.
+void initSurfaceBuffers() {
+    GX2AAMode aa = S.aa >= 4 ? GX2_AA_MODE4X : S.aa >= 2 ? GX2_AA_MODE2X : GX2_AA_MODE1X;
+    initColorSurface(S.color, aa, aa == GX2_AA_MODE1X ? GX2_SURFACE_USE_TEXTURE_COLOR_BUFFER_TV : GX2_SURFACE_USE_COLOR_BUFFER);
+    S.color.surface.image = targetAlloc(S.color.surface.imageSize, S.color.surface.alignment, &S.colorMem1);
+    if (aa != GX2_AA_MODE1X) {
+        uint32_t size = 0, align = 0;
+        GX2CalcColorBufferAuxInfo(&S.color, &size, &align);
+        S.color.aaBuffer = targetAlloc(size, align, &S.auxMem1);
+        S.color.aaSize = size;
+        if (S.color.aaBuffer) { // the sample-mask buffer starts "all samples equal"
+            memset(S.color.aaBuffer, 0xCC, size);
+            GX2Invalidate(GX2_INVALIDATE_MODE_CPU, S.color.aaBuffer, size);
+        }
+    }
 
     GX2Surface &ds = S.depth.surface;
     ds.dim = GX2_SURFACE_DIM_TEXTURE_2D;
-    ds.width = FB_W; ds.height = FB_H; ds.depth = 1; ds.mipLevels = 1;
+    ds.width = RT_W; ds.height = RT_H; ds.depth = 1; ds.mipLevels = 1;
     ds.format = GX2_SURFACE_FORMAT_FLOAT_R32;
-    ds.aa = GX2_AA_MODE1X;
-    ds.use = (GX2SurfaceUse)(GX2_SURFACE_USE_DEPTH_BUFFER | GX2_SURFACE_USE_TEXTURE);
+    ds.aa = aa;
+    ds.use = aa == GX2_AA_MODE1X ? (GX2SurfaceUse)(GX2_SURFACE_USE_DEPTH_BUFFER | GX2_SURFACE_USE_TEXTURE) : GX2_SURFACE_USE_DEPTH_BUFFER;
     ds.tileMode = GX2_TILE_MODE_DEFAULT;
     S.depth.viewNumSlices = 1;
     S.depth.depthClear = 1.0f;
     GX2CalcSurfaceSizeAndAlignment(&ds);
     GX2InitDepthBufferRegs(&S.depth);
-    ds.image = gpuAlloc(ds.imageSize, ds.alignment);
+    ds.image = targetAlloc(ds.imageSize, ds.alignment, &S.depthMem1);
+
+    if (aa != GX2_AA_MODE1X) {
+        initColorSurface(S.resolve, GX2_AA_MODE1X, GX2_SURFACE_USE_TEXTURE_COLOR_BUFFER_TV);
+        S.resolve.surface.image = targetAlloc(S.resolve.surface.imageSize, S.resolve.surface.alignment, &S.resolveMem1);
+    }
+    wk_log("wkgl: %dx%d, %dx AA; colour %s, depth %s%s", RT_W, RT_H, 1 << (int)aa, S.colorMem1 ? "MEM1" : "MEM2",
+           S.depthMem1 ? "MEM1" : "MEM2", aa == GX2_AA_MODE1X ? "" : S.resolveMem1 ? ", resolved MEM1" : ", resolved MEM2");
 }
+
+// What the screen shows: the colour buffer, or its resolved copy when multisampled.
+GX2ColorBuffer *shownBuffer() { return S.color.aaBuffer ? &S.resolve : &S.color; }
 
 void initSurface(GX2Surface &s, int w, int h, GX2SurfaceFormat fmt, uint32_t use, GX2TileMode tile) {
     memset(&s, 0, sizeof s);
@@ -298,7 +380,7 @@ void initSurface(GX2Surface &s, int w, int h, GX2SurfaceFormat fmt, uint32_t use
 
 // Size of the surface currently drawn into.
 void targetSize(int *w, int *h) {
-    *w = FB_W; *h = FB_H;
+    *w = RT_W; *h = RT_H;
     Framebuffer *f = S.framebuffers.get(S.fbo);
     if (!f) return;
     Texture *t = S.textures.get(f->colorTex ? f->colorTex : f->depthTex);
@@ -648,6 +730,7 @@ void bindTextures(Program &p) {
         Texture *t = S.textures.get(S.unitTex[u.unit]);
         if (!t || !t->allocated) continue;
         refreshSampler(*t);
+        t->drawnTag = curTag();
         if (u.samplerPs >= 0) {
             GX2SetPixelTexture(&t->tex, (uint32_t)u.samplerPs);
             GX2SetPixelSampler(&t->sampler, (uint32_t)u.samplerPs);
@@ -670,11 +753,14 @@ void applyState() {
     if (S.dirtyViewport) {
         int tw, th;
         targetSize(&tw, &th);
-        float vy = toTexture ? (float)S.vp[1] : (float)(th - (S.vp[1] + S.vp[3]));
-        GX2SetViewport((float)S.vp[0], vy, (float)S.vp[2], (float)S.vp[3], 0.0f, 1.0f);
+        // the screen's coordinates are the game's (FB_W x FB_H), drawn at RT_W x RT_H
+        float kx = toTexture ? 1.0f : (float)RT_W / (float)FB_W, ky = toTexture ? 1.0f : (float)RT_H / (float)FB_H;
+        float vy = toTexture ? (float)S.vp[1] : (float)(FB_H - (S.vp[1] + S.vp[3])) * ky;
+        GX2SetViewport((float)S.vp[0] * kx, vy, (float)S.vp[2] * kx, (float)S.vp[3] * ky, 0.0f, 1.0f);
         if (S.scissorTest) {
-            int sx = S.scissor[0], sw = S.scissor[2], sh = S.scissor[3];
-            int sy = toTexture ? S.scissor[1] : th - (S.scissor[1] + S.scissor[3]);
+            int sx = (int)((float)S.scissor[0] * kx + 0.5f), sw = (int)((float)S.scissor[2] * kx + 0.5f);
+            int sh = (int)((float)S.scissor[3] * ky + 0.5f);
+            int sy = toTexture ? S.scissor[1] : (int)((float)(FB_H - (S.scissor[1] + S.scissor[3])) * ky + 0.5f);
             if (sx < 0) { sw += sx; sx = 0; }
             if (sy < 0) { sh += sy; sy = 0; }
             if (sx + sw > tw) sw = tw - sx;
@@ -794,7 +880,7 @@ bool prepareDraw() {
         int elem = a.type == GL_FLOAT ? 4 * a.size : (a.type == GL_UNSIGNED_SHORT || a.type == GL_SHORT ? 2 * a.size : a.size);
         uint32_t stride = a.stride ? (uint32_t)a.stride : (uint32_t)elem;
         GX2SetAttribBuffer((uint32_t)i, (uint32_t)(b->size - a.offset), stride, (uint8_t *)b->data + a.offset);
-        b->drawn = true;
+        b->drawnTag = curTag();
     }
     return true;
 }
@@ -817,6 +903,7 @@ void frameStats() {
     S.dbg.tiny = wk_remote_knob("tiny");
     S.dbg.nofbo = wk_remote_knob("nofbo");
     S.dbg.nodraw = wk_remote_knob("nodraw");
+    S.dbg.fullsync = wk_remote_knob("fullsync");
     OSTime now = OSGetSystemTime();
     if (S.frameT0) S.st.cpuNs += OSTicksToNanoseconds(now - S.frameT0);
     S.frameT0 = now;
@@ -826,11 +913,12 @@ void frameStats() {
         return;
     }
     if (!S.frameTs) {
-        S.frameTs = (uint64_t *)gpuAlloc(64, 64);
-        if (S.frameTs) { S.frameTs[0] = S.frameTs[1] = WKGL_NO_TIMESTAMP; DCFlushRange(S.frameTs, 64); }
-    } else {
-        DCInvalidateRange(S.frameTs, 64);
-        uint64_t a = S.frameTs[0], b = S.frameTs[1];
+        S.frameTs = (uint64_t *)gpuAlloc(128, 64);
+        if (S.frameTs) { memset(S.frameTs, 0, 128); DCFlushRange(S.frameTs, 128); }
+    } else if (S.completed) {
+        uint64_t *ts = frameStamps(S.completed); // the newest frame the GPU has finished
+        DCInvalidateRange(ts, 64);
+        uint64_t a = ts[0], b = ts[1];
         bool ok = a != WKGL_NO_TIMESTAMP && b != WKGL_NO_TIMESTAMP && a != WKGL_BAD_TIMESTAMP && b != WKGL_BAD_TIMESTAMP;
         if (ok) S.st.gpuNs += gpuTicksToNs(a, b);
     }
@@ -838,10 +926,11 @@ void frameStats() {
     if (OSTicksToMilliseconds(now - S.statT0) < 5000 || !S.st.frames) return;
     double n = (double)S.st.frames;
     wk_log("wkgl %dx%d: %.1f fps, frame %.1f ms, GPU %.1f ms, %.0f draws, %.0fk verts, fetch shaders %u (+%.0f built), "
-           "%.0f switches%s%s%s",
-           FB_W, FB_H, n * 1e9 / (double)S.st.cpuNs, (double)S.st.cpuNs / n / 1e6, (double)S.st.gpuNs / n / 1e6,
+           "%.0f switches%s%s%s%s",
+           RT_W, RT_H, n * 1e9 / (double)S.st.cpuNs, (double)S.st.cpuNs / n / 1e6, (double)S.st.gpuNs / n / 1e6,
            S.st.draws / n, (double)S.st.verts / n / 1000, (unsigned)S.fetchCache.size(), S.st.fetchBuilds / n,
-           S.st.fetchSwitches / n, S.dbg.tiny ? " [tiny]" : "", S.dbg.nofbo ? " [nofbo]" : "", S.dbg.nodraw ? " [nodraw]" : "");
+           S.st.fetchSwitches / n, S.dbg.tiny ? " [tiny]" : "", S.dbg.nofbo ? " [nofbo]" : "", S.dbg.nodraw ? " [nodraw]" : "",
+           S.dbg.fullsync ? " [fullsync]" : "");
     S.st = {};
     S.statT0 = now;
 }
@@ -855,6 +944,14 @@ namespace {
 int SDLCALL appStateWatch(void *, SDL_Event *e) {
     switch (e->type) {
     case SDL_APP_WILLENTERBACKGROUND:
+        // The console is about to take the GPU and MEM1: let the frame still queued
+        // finish, then give the render targets back (SDL destroys the MEM1 heap).
+        if (!S.background && S.ready) {
+            GX2DrawDone();
+            S.completed = curTag();
+            freeSurfaceBuffers();
+        }
+        // fall through
     case SDL_APP_DIDENTERBACKGROUND:
     case SDL_APP_TERMINATING:
         if (!S.background) WKLOG("entering background: drawing stops\n");
@@ -864,7 +961,11 @@ int SDLCALL appStateWatch(void *, SDL_Event *e) {
         if (S.background) {
             WKLOG("back in foreground\n");
             S.background = false;
-            if (S.ready) bindTargets(); // the HOME menu used the GPU in between
+            S.prevSubmit = 0;
+            if (S.ready) {
+                if (!S.color.surface.image) initSurfaceBuffers(); // MEM1 is ours again (SDL rebuilt its heap)
+                bindTargets(); // the HOME menu used the GPU in between
+            }
         }
         break;
     default:
@@ -873,14 +974,50 @@ int SDLCALL appStateWatch(void *, SDL_Event *e) {
     return 0;
 }
 
+// Draw at height h (keeping the screen's shape), at most the screen's own; 0 = the screen's.
+void renderHeight(int h) {
+    if (h <= 0 || h >= FB_H) { RT_W = FB_W; RT_H = FB_H; return; }
+    if (h < 360) h = 360;
+    RT_H = h;
+    RT_W = (FB_W * h / FB_H + 7) & ~7;
+}
+
+// Change the drawing size between frames (`remote set res H`): the GPU is idle here.
+// Rebuild the screen's targets between frames for a new height or sample count
+// (`remote set res H`, `remote set aa N`).
+void rebuildTargets(int h, int aa) {
+    int ow = RT_W, oh = RT_H, oaa = S.aa;
+    if (h >= 0) renderHeight(h);
+    if (aa >= 0) S.aa = aa >= 4 ? 4 : aa >= 2 ? 2 : 1;
+    if (RT_W == ow && RT_H == oh && S.aa == oaa) return;
+    GX2DrawDone();
+    S.completed = S.frame + 1;
+    freeSurfaceBuffers();
+    initSurfaceBuffers();
+    S.dirtyViewport = true;
+}
+
 void chooseResolution() {
     static bool done = false;
     if (done) return;
     done = true;
     FILE *f = fopen(wk_data_path("wkgl-720p"), "rb");
-    if (f) { fclose(f); FB_W = 1280; FB_H = 720; return; }
+    if (f) { fclose(f); FB_W = RT_W = 1280; FB_H = RT_H = 720; return; }
     SDL_DisplayMode m;
     if (SDL_GetCurrentDisplayMode(0, &m) == 0 && m.w >= 640 && m.h >= 360) { FB_W = m.w; FB_H = m.h; }
+    RT_W = FB_W; RT_H = FB_H;
+    f = fopen(wk_data_path("wkgl-aa"), "rb"); // samples per pixel: 2 or 4
+    if (f) {
+        int n = 1;
+        if (fscanf(f, "%d", &n) == 1) S.aa = n >= 4 ? 4 : n >= 2 ? 2 : 1;
+        fclose(f);
+    }
+    f = fopen(wk_data_path("wkgl-res"), "rb");
+    if (f) {
+        int h = 0;
+        if (fscanf(f, "%d", &h) == 1) renderHeight(h);
+        fclose(f);
+    }
 }
 
 } // namespace
@@ -908,7 +1045,7 @@ SDL_GLContext wkgl_SDL_GL_CreateContext(SDL_Window *window) {
     GX2SetSwapInterval(1);
     S.ready = true;
     SDL_AddEventWatch(appStateWatch, nullptr);
-    WKLOG("context ready, %dx%d\n", FB_W, FB_H);
+    wk_log("wkgl: screen %dx%d, drawing at %dx%d", FB_W, FB_H, RT_W, RT_H);
     return (SDL_GLContext)&S;
 }
 
@@ -935,6 +1072,10 @@ void *wkgl_SDL_GL_GetProcAddress(const char *name) {
 
 void wkgl_SDL_GL_SwapWindow(SDL_Window *) {
     if (!S.ready) return;
+    if (wk_exiting()) {
+        static int n;
+        if (n++ < 5) wk_log("wkgl: swap while closing (background %d)", (int)S.background);
+    }
     if (S.background) {
         // Nothing may reach the GPU or the screen. Keep the game's loop (and with it the
         // event pump that answers the console) running at about the display rate.
@@ -944,45 +1085,75 @@ void wkgl_SDL_GL_SwapWindow(SDL_Window *) {
     if (wk_remote_capture_wanted()) {
         // The colour buffer is tiled: copy it into a linear surface the CPU can read.
         static GX2Surface lin;
-        if ((int)lin.width != FB_W || (int)lin.height != FB_H || !lin.image) {
+        if ((int)lin.width != RT_W || (int)lin.height != RT_H || !lin.image) {
             retire(lin.image);
-            initSurface(lin, FB_W, FB_H, GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8, GX2_SURFACE_USE_TEXTURE,
+            initSurface(lin, RT_W, RT_H, GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8, GX2_SURFACE_USE_TEXTURE,
                         GX2_TILE_MODE_LINEAR_ALIGNED);
             lin.image = gpuAlloc(lin.imageSize, lin.alignment);
         }
         if (lin.image) {
-            GX2CopySurface(&S.color.surface, 0, 0, &lin, 0, 0);
+            if (S.color.aaBuffer) GX2ResolveAAColorBuffer(&S.color, &S.resolve.surface, 0, 0);
+            GX2CopySurface(&shownBuffer()->surface, 0, 0, &lin, 0, 0);
             GX2DrawDone();
             GX2Invalidate(GX2_INVALIDATE_MODE_CPU, lin.image, lin.imageSize);
-            wk_remote_capture_submit((const unsigned char *)lin.image, FB_W, FB_H, (int)lin.pitch * 4);
+            wk_remote_capture_submit((const unsigned char *)lin.image, RT_W, RT_H, (int)lin.pitch * 4);
         }
         GX2SetContextState(S.ctx);
     }
-    if (S.frameTs) GX2SampleBottomGPUCycle(&S.frameTs[1]);
-    GX2CopyColorBufferToScanBuffer(&S.color, GX2_SCAN_TARGET_TV);
-    GX2CopyColorBufferToScanBuffer(&S.color, GX2_SCAN_TARGET_DRC);
+    unsigned tag = curTag();
+    if (S.color.aaBuffer) GX2ResolveAAColorBuffer(&S.color, &S.resolve.surface, 0, 0);
+    if (S.frameTs) GX2SampleBottomGPUCycle(&frameStamps(tag)[1]);
+    GX2CopyColorBufferToScanBuffer(shownBuffer(), GX2_SCAN_TARGET_TV);
+    GX2CopyColorBufferToScanBuffer(shownBuffer(), GX2_SCAN_TARGET_DRC);
     GX2SwapScanBuffers();
     GX2Flush();
-    GX2DrawDone();
+    OSTime submitted = GX2GetLastSubmittedTimeStamp();
+    if (S.dbg.fullsync) {
+        // the old way: wait for this frame, then for its flip (CPU and GPU take turns)
+        GX2DrawDone();
+        S.completed = tag;
+    } else {
+        // The GPU goes on drawing this frame while the game builds the next one: wait
+        // only for the previous frame, so at most one frame is queued.
+        if (S.prevSubmit) GX2WaitTimeStamp(S.prevSubmit);
+        S.completed = tag - 1;
+    }
+    S.prevSubmit = submitted;
     frameStats();
     if (!S.scanEnabled) {
         GX2SetTVEnable(TRUE);
         GX2SetDRCEnable(TRUE);
         S.scanEnabled = true;
     }
-    if (S.swapInterval) GX2WaitForFlip();
+    if (S.swapInterval) {
+        if (S.dbg.fullsync) {
+            GX2WaitForFlip();
+        } else {
+            // never more than one flip waiting for the display
+            uint32_t swaps = 0, flips = 0;
+            OSTime lastFlip, lastVsync;
+            GX2GetSwapStatus(&swaps, &flips, &lastFlip, &lastVsync);
+            if (swaps - flips > 1) GX2WaitForFlip();
+        }
+    }
     S.frame++;
-    // every queued draw has now run: storage retired two swaps ago is free to go
+    // every frame before the last has finished on the GPU: storage retired two swaps
+    // ago is free to go
     for (void *p : S.retired[2]) free(p);
     S.retired[2].swap(S.retired[1]);
     S.retired[1].swap(S.retired[0]);
     S.retired[0].clear();
-    for (Buffer *b : S.buffers.items) if (b) b->drawn = false;
+    int res = wk_remote_knob("res"), aa = wk_remote_knob("aa");
+    if (res != S.lastRes || aa != S.lastAa) {
+        rebuildTargets(res != S.lastRes ? res : -1, aa != S.lastAa ? aa : -1);
+        S.lastRes = res; S.lastAa = aa;
+    }
     bindTargets();
-    if (S.frameTs) { // the GPU is idle here: this marks the start of the next frame's work
-        S.frameTs[0] = S.frameTs[1] = WKGL_NO_TIMESTAMP;
-        DCFlushRange(S.frameTs, 64);
-        GX2SampleBottomGPUCycle(&S.frameTs[0]);
+    if (S.frameTs) { // marks where the next frame's GPU work starts
+        uint64_t *ts = frameStamps(curTag()); // last used two frames ago: finished
+        ts[0] = ts[1] = WKGL_NO_TIMESTAMP;
+        DCFlushRange(ts, 64);
+        GX2SampleBottomGPUCycle(&ts[0]);
     }
 }
 
@@ -1110,6 +1281,7 @@ static int texelBytes(GLenum format) {
 }
 
 static void copyTexels(Texture &t, int x, int y, int w, int h, GLenum format, const void *pixels) {
+    if (inFlight(t.drawnTag)) gpuIdle(); // written in place: no queued draw may still sample it
     int bpp = texelBytes(format);
     int dstBpp = t.tex.surface.format == GX2_SURFACE_FORMAT_UNORM_R8 ? 1 : 4;
     size_t srcRow = ((size_t)w * (size_t)bpp + (size_t)S.unpackAlign - 1) / (size_t)S.unpackAlign * (size_t)S.unpackAlign;
@@ -1298,10 +1470,10 @@ GL_APICALL void GL_APIENTRY glBufferData(GLenum target, GLsizeiptr size, const v
     Buffer *b = boundBuffer(target);
     if (!b) { setError(GL_INVALID_OPERATION); return; }
     // Draws are queued, not run: storage a queued draw may still read is retired, never reused.
-    if (b->drawn || (size_t)size > b->size || !b->data) {
+    if (inFlight(b->drawnTag) || (size_t)size > b->size || !b->data) {
         retire(b->data);
         b->data = size ? gpuAlloc((size_t)size, 0x100) : nullptr;
-        b->drawn = false;
+        b->drawnTag = 0;
     }
     b->size = (size_t)size;
     if (b->data && data) memcpy(b->data, data, (size_t)size);
@@ -1310,13 +1482,13 @@ GL_APICALL void GL_APIENTRY glBufferData(GLenum target, GLsizeiptr size, const v
 GL_APICALL void GL_APIENTRY glBufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const void *data) {
     Buffer *b = boundBuffer(target);
     if (!b || !b->data || (size_t)(offset + size) > b->size) { setError(GL_INVALID_VALUE); return; }
-    if (b->drawn) {
+    if (inFlight(b->drawnTag)) {
         void *fresh = gpuAlloc(b->size, 0x100);
         if (!fresh) return;
         memcpy(fresh, b->data, b->size);
         retire(b->data);
         b->data = fresh;
-        b->drawn = false;
+        b->drawnTag = 0;
     }
     memcpy((uint8_t *)b->data + offset, data, (size_t)size);
     GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, b->data, (uint32_t)b->size);
@@ -1448,7 +1620,7 @@ GL_APICALL void GL_APIENTRY glDrawElementsInstanced(GLenum mode, GLsizei count, 
     Buffer *b = S.buffers.get(curVao()->elementBuffer);
     if (!b || !b->data) return;
     if (type != GL_UNSIGNED_INT && type != GL_UNSIGNED_SHORT) { WKLOG("unsupported index type 0x%x\n", type); return; }
-    b->drawn = true;
+    b->drawnTag = curTag();
     S.st.draws++; S.st.verts += (uint64_t)count * (uint64_t)instances;
     GX2DrawIndexedEx(primitive(mode), (uint32_t)count, type == GL_UNSIGNED_INT ? GX2_INDEX_TYPE_U32 : GX2_INDEX_TYPE_U16,
                      (uint8_t *)b->data + (size_t)indices, 0, (uint32_t)instances);

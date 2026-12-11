@@ -177,7 +177,7 @@ function(wiiukit_gl_shaders target)
     endforeach()
     # shaders/<hash>.vert + .frag next to the CMakeLists.txt: sources a game composes at run
     # time, as collected by `wiiu collect-shaders` from what wkgl dumped
-    file(GLOB _dumped ${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.vert)
+    file(GLOB _dumped CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.vert)
     foreach(v IN LISTS _dumped)
         string(REGEX REPLACE "\\.vert$" ".frag" f "${v}")
         if(EXISTS ${f})

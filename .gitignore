@@ -11,6 +11,7 @@ build-*/
 
 # the console's address, written by `./wiiu remote find`
 /.wiiu-host
+/.wiiu-pushed
 
 # shader-override folders are temporary debugging aids (see the skill)
 shader-override/

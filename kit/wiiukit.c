@@ -11,6 +11,9 @@
 #undef SDL_CreateTexture
 #undef SDL_ConvertSurfaceFormat
 #undef SDL_RenderPresent
+#undef SDL_CloseAudioDevice
+#undef SDL_CloseAudio
+#undef SDL_Quit
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -35,6 +38,12 @@ static char app[64] = "wiiukit-app";
 static char data_root[WK_PATH_MAX];
 static char save_root[WK_PATH_MAX];
 static int inited;
+/* From the moment the game is asked to quit, log lines also go to a file on the SD card:
+ * the network may already be gone when a closing game hangs. The next run sends the
+ * file over the remote log (`wiiu remote log`) as "previous exit: ...". */
+static FILE *exit_trace;
+static int exiting;
+int wk_exiting(void) { return exiting; }
 
 static int dir_exists(const char *p) {
     struct stat st;
@@ -53,6 +62,32 @@ void wk_log(const char *fmt, ...) {
     fprintf(stderr, "%s\n", buf);
 #endif
     wk_remote_log(buf);
+    if (exit_trace) {
+        fprintf(exit_trace, "%s\n", buf);
+        fflush(exit_trace);
+    }
+}
+
+static void start_exit_trace(void) {
+    if (exiting) return;
+    exiting = 1;
+    exit_trace = fopen(wk_save_path("exit-trace.txt"), "w");
+}
+
+/* The trace a previous run left: shown once, then kept as exit-trace-prev.txt. */
+static void report_previous_exit(void) {
+    char prev[WK_PATH_MAX];
+    snprintf(prev, sizeof prev, "%s", wk_save_path("exit-trace-prev.txt"));
+    FILE *f = fopen(wk_save_path("exit-trace.txt"), "r");
+    if (!f) return;
+    char line[256];
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\n")] = 0;
+        wk_log("previous exit: %s", line);
+    }
+    fclose(f);
+    remove(prev);
+    rename(wk_save_path("exit-trace.txt"), prev);
 }
 
 #ifdef __WIIU__
@@ -68,6 +103,43 @@ static void SDLCALL sdl_log_to_whb(void *ud, int category, SDL_LogPriority prior
 }
 #endif
 
+#ifdef __WIIU__
+/* What the console tells the game, logged (HOME menu, closing). */
+static int SDLCALL lifecycle_watch(void *ud, SDL_Event *e) {
+    (void)ud;
+    switch (e->type) {
+    case SDL_QUIT: start_exit_trace(); wk_log("wiiukit: SDL_QUIT"); break;
+    case SDL_APP_WILLENTERBACKGROUND: wk_log("wiiukit: will enter background"); break;
+    case SDL_APP_DIDENTERBACKGROUND: wk_log("wiiukit: did enter background"); break;
+    case SDL_APP_DIDENTERFOREGROUND: wk_log("wiiukit: back in foreground"); break;
+    case SDL_APP_TERMINATING: wk_log("wiiukit: terminating"); break;
+    default: break;
+    }
+    return 0;
+}
+#endif
+
+void wk_SDL_CloseAudioDevice(SDL_AudioDeviceID dev) {
+    wk_log("wiiukit: closing audio device %u", (unsigned)dev);
+    SDL_CloseAudioDevice(dev);
+    wk_log("wiiukit: audio device closed");
+}
+void wk_SDL_CloseAudio(void) {
+    wk_log("wiiukit: closing audio");
+    SDL_CloseAudio();
+    wk_log("wiiukit: audio closed");
+}
+void wk_SDL_Quit(void) {
+    static int done;
+    if (done) return; /* the game's own call, then wk_shutdown's */
+    done = 1;
+    wk_log("wiiukit: SDL_Quit");
+    SDL_Quit();
+#ifdef __WIIU__
+    WHBLogPrint("wiiukit: SDL_Quit done");
+#endif
+}
+
 void wk_init(const char *app_name) {
     if (inited) return;
     inited = 1;
@@ -77,6 +149,7 @@ void wk_init(const char *app_name) {
     WHBLogCafeInit();
     WHBLogUdpInit();
     SDL_LogSetOutputFunction(sdl_log_to_whb, NULL);
+    SDL_AddEventWatch(lifecycle_watch, NULL);
     if (dir_exists(WK_BUNDLE_CONTENT))
         snprintf(data_root, sizeof data_root, "%s", WK_BUNDLE_CONTENT);
     else
@@ -105,6 +178,7 @@ void wk_init(const char *app_name) {
 #endif
     wk_log("wiiukit: app=%s data=%s save=%s", app, data_root, save_root);
     wk_remote_start(app);
+    report_previous_exit();
 }
 
 void wk_shutdown(void) {
@@ -116,8 +190,13 @@ void wk_shutdown(void) {
 #ifdef __WIIU__
     /* SDL_Quit hands the console back cleanly (ProcUI). A game that returns from main
      * without calling it would leave the console hanging; calling it twice is harmless. */
+    start_exit_trace();
+    wk_log("wiiukit: shutting down");
     wk_remote_stop();
-    SDL_Quit();
+    WHBLogPrint("wiiukit: remote stopped");
+    wk_SDL_Quit();
+    WHBLogPrint("wiiukit: bye");
+    if (exit_trace) { fprintf(exit_trace, "wiiukit: bye\n"); fclose(exit_trace); exit_trace = NULL; }
     WHBLogUdpDeinit();
     WHBLogCafeDeinit();
 #endif

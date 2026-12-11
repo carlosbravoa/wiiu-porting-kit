@@ -19,6 +19,11 @@ an empty file sd:/wiiu/wiiukit-remote on the console's SD card.
                            stats 1 = log draws, vertices, GPU ms every 5 s; tiny 1 = clip
                            draws to 8x8 px; nofbo 1 = skip draws into framebuffer
                            objects (shadow maps); nodraw 1 = skip every draw
+                           fullsync 1 = old swap (CPU and GPU take turns); res H = draw
+                           at height H (720, 900...; 0 = screen's) and scale up
+  put LOCAL PATH           write a file to sd:/wiiu/PATH
+  push DIR APP             copy DIR (a build's wk_content) to sd:/wiiu/apps/APP/content,
+                           only files changed since the last push (remembered in .wiiu-pushed)
   quit                     ask the game to exit
 Several commands may be joined with ';' in one call:
   remote.py "press a; wait 500; shot title.png"
@@ -69,6 +74,35 @@ class Conn:
         return word, rest
 
 
+def put(c, local, path):
+    data = open(local, 'rb').read()
+    c.s.sendall(f'put {path} {len(data)}\n'.encode() + data)
+    head = c.f.readline().decode(errors='replace').strip()
+    if not head.startswith('ok'):
+        sys.exit(f'put {path}: {head}')
+
+
+def push(c, src, app):
+    import hashlib, json
+    state_file = os.path.join(KIT, '.wiiu-pushed')
+    state = json.load(open(state_file)) if os.path.exists(state_file) else {}
+    sent = state.setdefault(app, {})
+    n = total = 0
+    for root, _, files in os.walk(src):
+        for name in sorted(files):
+            local = os.path.join(root, name)
+            rel = os.path.relpath(local, src).replace(os.sep, '/')
+            digest = hashlib.sha1(open(local, 'rb').read()).hexdigest()
+            if sent.get(rel) == digest:
+                continue
+            put(c, local, f'apps/{app}/content/{rel}')
+            sent[rel] = digest
+            n += 1
+            total += os.path.getsize(local)
+            json.dump(state, open(state_file, 'w'), indent=0)
+    print(f'pushed {n} file(s), {total // 1024} KiB')
+
+
 def run(host, commands):
     c = None
     for raw in commands:
@@ -81,6 +115,12 @@ def run(host, commands):
             continue
         if c is None:
             c = Conn(host)
+        if name == 'put':
+            put(c, args[0], args[1])
+            continue
+        if name == 'push':
+            push(c, args[0], args[1])
+            continue
         if name == 'shot':
             path = args[0] if args and not args[0].isdigit() else None
             maxw = next((a for a in args if a.isdigit()), '960')

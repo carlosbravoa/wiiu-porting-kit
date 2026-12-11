@@ -97,6 +97,11 @@ Sint16 wk_remote_axis(SDL_GameControllerAxis a);
  * code and games offer measuring and debugging modes without a rebuild. */
 int wk_remote_knob(const char *name);
 void wk_SDL_RenderPresent(SDL_Renderer *r);
+void wk_SDL_CloseAudioDevice(SDL_AudioDeviceID dev);
+void wk_SDL_CloseAudio(void);
+void wk_SDL_Quit(void);
+/* 1 once the game has been asked to quit (its log lines then also go to the SD card). */
+int wk_exiting(void);
 
 #ifdef __cplusplus
 }

@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <zlib.h>
 
 #ifdef __WIIU__
@@ -302,6 +303,53 @@ static int sendf(int fd, const char *fmt, ...) {
     return send_all(fd, buf, (size_t)(n < (int)sizeof buf ? n : (int)sizeof buf - 1));
 }
 
+/* put PATH SIZE, then SIZE bytes: writes a file under sd:/wiiu/ (PATH relative to it),
+ * so `wiiu remote push` can update a game's content without taking the card out.
+ * `have` bytes of the data already arrived after the line; returns how many it used. */
+static int make_dirs(char *path) {
+    for (char *p = strchr(path + 1, '/'); p; p = strchr(p + 1, '/')) {
+        *p = 0;
+        mkdir(path, 0777);
+        *p = '/';
+    }
+    return 0;
+}
+static size_t handle_put(int fd, const char *line, const unsigned char *have, size_t have_len) {
+    char rel[256] = "";
+    unsigned long size = 0;
+    if (sscanf(line, "put %255s %lu", rel, &size) != 2) { sendf(fd, "err usage: put PATH SIZE\n"); return 0; }
+    size_t took = have_len < size ? have_len : size;
+    int bad = rel[0] == '/' || strstr(rel, "..") != NULL;
+#ifdef __WIIU__
+    const char *root = "fs:/vol/external01/wiiu/";
+#else
+    const char *root = "wiiukit-put/"; /* desktop: next to the game, for testing */
+#endif
+    char path[400], tmp[410];
+    snprintf(path, sizeof path, "%s%s", root, rel);
+    snprintf(tmp, sizeof tmp, "%s.part", path);
+    FILE *f = NULL;
+    if (!bad) { make_dirs(tmp); f = fopen(tmp, "wb"); }
+    if (f) fwrite(have, 1, took, f);
+    unsigned long left = size - took;
+    unsigned char chunk[4096];
+    while (left > 0) { /* the client socket is blocking */
+        int r = (int)recv(fd, chunk, left < sizeof chunk ? left : sizeof chunk, 0);
+        if (r <= 0) break;
+        if (f) fwrite(chunk, 1, (size_t)r, f);
+        left -= (unsigned long)r;
+    }
+    if (f) {
+        fclose(f);
+        if (left == 0) { remove(path); rename(tmp, path); } else remove(tmp);
+    }
+    if (bad) sendf(fd, "err path must be relative to sd:/wiiu/\n");
+    else if (!f) sendf(fd, "err cannot write %s\n", path);
+    else if (left) sendf(fd, "err connection lost\n");
+    else sendf(fd, "ok %lu\n", size);
+    return took;
+}
+
 static void handle(int fd, char *line) {
     char cmd[32] = "", a[64] = "", b[64] = "", c[64] = "";
     sscanf(line, "%31s %63s %63s %63s", cmd, a, b, c);
@@ -467,8 +515,15 @@ static int SDLCALL server(void *unused) {
             while ((nl = strchr(buf, '\n'))) {
                 *nl = 0;
                 if (nl > buf && nl[-1] == '\r') nl[-1] = 0;
-                if (buf[0]) handle(client, buf);
                 size_t rest = used - (size_t)(nl + 1 - buf);
+                if (!strncmp(buf, "put ", 4)) {
+                    /* its data follows the line: part of it may already be in buf */
+                    size_t took = handle_put(client, buf, (unsigned char *)nl + 1, rest);
+                    nl += took;
+                    rest -= took;
+                } else if (buf[0]) {
+                    handle(client, buf);
+                }
                 memmove(buf, nl + 1, rest);
                 used = rest;
                 buf[used] = 0;
@@ -517,6 +572,7 @@ void wk_remote_start(const char *app) {
 
 void wk_remote_stop(void) {
     if (!thread) return;
+    wk_log("wiiukit: stopping the remote");
     stop_flag = 1;
     SDL_WaitThread(thread, NULL);
     thread = NULL;
