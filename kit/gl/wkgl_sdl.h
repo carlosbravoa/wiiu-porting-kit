@@ -17,6 +17,7 @@ int wkgl_SDL_GL_SetAttribute(SDL_GLattr attr, int value);
 int wkgl_SDL_GL_GetAttribute(SDL_GLattr attr, int *value);
 void wkgl_SDL_GL_GetDrawableSize(SDL_Window *window, int *w, int *h);
 void wkgl_SDL_GetWindowSize(SDL_Window *window, int *w, int *h);
+void *wkgl_SDL_GL_GetProcAddress(const char *name);
 #ifdef __cplusplus
 }
 #endif
@@ -32,5 +33,6 @@ void wkgl_SDL_GetWindowSize(SDL_Window *window, int *w, int *h);
 #define SDL_GL_GetAttribute wkgl_SDL_GL_GetAttribute
 #define SDL_GL_GetDrawableSize wkgl_SDL_GL_GetDrawableSize
 #define SDL_GetWindowSize wkgl_SDL_GetWindowSize
+#define SDL_GL_GetProcAddress wkgl_SDL_GL_GetProcAddress
 #endif
 #endif

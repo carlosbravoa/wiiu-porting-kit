@@ -15,6 +15,10 @@ an empty file sd:/wiiu/wiiukit-remote on the console's SD card.
   touch X Y [MS]           tap at window pixel X,Y
   wait MS                  pause between commands
   log                      print the game's log lines since the last `log`
+  set [NAME VALUE]         set a switch in the game (no args: list them). wkgl's:
+                           stats 1 = log draws, vertices, GPU ms every 5 s; tiny 1 = clip
+                           draws to 8x8 px; nofbo 1 = skip draws into framebuffer
+                           objects (shadow maps); nodraw 1 = skip every draw
   quit                     ask the game to exit
 Several commands may be joined with ';' in one call:
   remote.py "press a; wait 500; shot title.png"

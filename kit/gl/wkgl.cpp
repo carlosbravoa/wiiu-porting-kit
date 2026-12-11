@@ -15,6 +15,7 @@
 #undef SDL_GL_GetAttribute
 #undef SDL_GL_GetDrawableSize
 #undef SDL_GetWindowSize
+#undef SDL_GL_GetProcAddress
 #undef SDL_RenderPresent
 
 #include <GLES3/gl3.h>
@@ -37,7 +38,9 @@
 #include <gx2/surface.h>
 #include <gx2/swap.h>
 #include <gx2/utils.h>
+#include <coreinit/cache.h>
 #include <malloc.h>
+#include <map>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -45,6 +48,18 @@
 #include <vector>
 
 #define WKLOG(...) OSReport("wkgl: " __VA_ARGS__)
+
+// GPU timestamps (in libwut, not declared in its headers).
+extern "C" void GX2SampleBottomGPUCycle(uint64_t *result);
+extern "C" OSTime GX2GPUTimeToCPUTime(uint64_t gpuTime);
+#define WKGL_NO_TIMESTAMP 0ull                      // not written by the GPU yet
+#define WKGL_BAD_TIMESTAMP 0xFFFFFFFFFFFFFFFFull    // what Cemu writes instead of a time
+#define WKGL_TIME_ELAPSED 0x88BF                    // GL_TIME_ELAPSED_EXT
+#define WKGL_GPU_DISJOINT 0x8FBB                    // GL_GPU_DISJOINT_EXT
+static uint64_t gpuTicksToNs(uint64_t from, uint64_t to) {
+    OSTime a = GX2GPUTimeToCPUTime(from), b = GX2GPUTimeToCPUTime(to);
+    return b > a ? (uint64_t)OSTicksToNanoseconds((uint64_t)(b - a)) : 0;
+}
 
 namespace {
 
@@ -116,14 +131,25 @@ struct Framebuffer {
     bool dirty = true;
 };
 
+// A fetch shader depends only on the attribute layout (locations, formats, divisors), not
+// on the buffers: one is built per distinct layout and shared by every VAO that has it.
+// Building one per draw (a game drawing many meshes with one program) costs an allocation
+// and a GPU shader-cache flush each time.
 struct FetchShader {
-    uint32_t vaoSerial = 0;
-    GLuint vao = 0;
     GX2FetchShader shader{};
     void *program = nullptr;
     int count = 0;
     int slotAttrib[MAX_ATTRIBS];
-    bool valid = false;
+};
+
+struct FetchBinding { // a program's last VAO and the fetch shader it resolved to
+    uint32_t vaoSerial = 0;
+    GLuint vao = 0;
+    FetchShader *fs = nullptr;
+};
+
+struct Query { // GL_TIME_ELAPSED_EXT: two GPU timestamps, in their own cache line
+    uint64_t *ts = nullptr;
 };
 
 struct Program {
@@ -136,7 +162,7 @@ struct Program {
     bool linked = false;
     int clipUniform = -1; // wkgl_clip, added to every vertex shader at build time
     int verboseDraws = 0;
-    FetchShader fetch;
+    FetchBinding fetch;
 };
 
 template <class T> struct Table {
@@ -182,6 +208,21 @@ struct State {
     // made until it is given back, or the release never completes and the console hangs.
     bool background = false;
     unsigned frame = 0;
+
+    std::map<std::vector<uint32_t>, FetchShader *> fetchCache;
+    FetchShader *lastFetch = nullptr;
+    Table<Query> queries;
+    GLuint activeQuery = 0;
+    bool disjoint = false;
+
+    // Measuring, switched from the PC with `remote set NAME VALUE` (see swap):
+    // stats = log draws, vertices and GPU time every 5 s; tiny = clip every draw to 8x8
+    // pixels (what is left is vertex and CPU cost); nofbo = skip draws into framebuffer
+    // objects (shadow maps); nodraw = skip every draw.
+    struct { int stats, tiny, nofbo, nodraw; } dbg = {};
+    struct { unsigned draws, fetchBuilds, fetchSwitches, frames; uint64_t verts, gpuNs, cpuNs; } st = {};
+    uint64_t *frameTs = nullptr; // GPU timestamps at the start and end of the frame
+    OSTime statT0 = 0, frameT0 = 0;
 
     GLuint arrayBuffer = 0, vao = 0, program = 0;
     GLuint lastProgram = 0;
@@ -328,6 +369,7 @@ void bindTargets() {
     GX2SetRasterizerClipControlEx(TRUE, TRUE, FALSE); // OpenGL clip space: z in [-w, w]
     S.dirtyRaster = S.dirtyViewport = true;
     S.lastProgram = 0;
+    S.lastFetch = nullptr;
 }
 
 // ---- GL -> GX2 mappings -----------------------------------------------------
@@ -664,12 +706,19 @@ void applyState() {
 bool prepareDraw() {
     Program *p = S.programs.get(S.program);
     if (!S.ready || S.background || !p || !p->linked) return false;
+    if (S.dbg.nodraw || (S.dbg.nofbo && S.fbo)) return false;
     VertexArray *vao = curVao();
     applyState();
+    if (S.dbg.tiny) {
+        GX2SetScissor(0, 0, 8, 8);
+        S.dirtyViewport = true; // the real scissor comes back when the switch is turned off
+    }
 
-    FetchShader &fs = p->fetch;
-    if (!fs.valid || fs.vao != S.vao || fs.vaoSerial != vao->serial) {
+    FetchBinding &fb = p->fetch;
+    if (!fb.fs || fb.vao != S.vao || fb.vaoSerial != vao->serial) {
         GX2AttribStream streams[MAX_ATTRIBS];
+        int slotAttrib[MAX_ATTRIBS];
+        std::vector<uint32_t> key;
         int n = 0;
         for (uint32_t i = 0; i < p->gvs->attribVarCount && n < MAX_ATTRIBS; i++) {
             uint32_t loc = p->gvs->attribVars[i].location;
@@ -687,26 +736,37 @@ bool prepareDraw() {
             s.type = a.divisor ? GX2_ATTRIB_INDEX_PER_INSTANCE : GX2_ATTRIB_INDEX_PER_VERTEX;
             s.aluDivisor = a.divisor;
             s.endianSwap = GX2_ENDIAN_SWAP_DEFAULT;
-            fs.slotAttrib[n] = (int)loc;
+            slotAttrib[n] = (int)loc;
+            key.insert(key.end(), {loc, (uint32_t)s.format, s.mask, a.divisor});
             n++;
         }
-        retire(fs.program);
-        uint32_t size = GX2CalcFetchShaderSizeEx((uint32_t)n, GX2_FETCH_SHADER_TESSELLATION_NONE, GX2_TESSELLATION_MODE_DISCRETE);
-        fs.program = gpuAlloc(size, GX2_SHADER_PROGRAM_ALIGNMENT);
-        GX2InitFetchShaderEx(&fs.shader, (uint8_t *)fs.program, (uint32_t)n, streams, GX2_FETCH_SHADER_TESSELLATION_NONE,
-                             GX2_TESSELLATION_MODE_DISCRETE);
-        GX2Invalidate(GX2_INVALIDATE_MODE_CPU_SHADER, fs.program, size);
-        fs.count = n; fs.vao = S.vao; fs.vaoSerial = vao->serial; fs.valid = true;
-        S.lastProgram = 0;
+        FetchShader *&fs = S.fetchCache[key];
+        if (!fs) {
+            fs = new FetchShader();
+            uint32_t size = GX2CalcFetchShaderSizeEx((uint32_t)n, GX2_FETCH_SHADER_TESSELLATION_NONE, GX2_TESSELLATION_MODE_DISCRETE);
+            fs->program = gpuAlloc(size, GX2_SHADER_PROGRAM_ALIGNMENT);
+            GX2InitFetchShaderEx(&fs->shader, (uint8_t *)fs->program, (uint32_t)n, streams, GX2_FETCH_SHADER_TESSELLATION_NONE,
+                                 GX2_TESSELLATION_MODE_DISCRETE);
+            GX2Invalidate(GX2_INVALIDATE_MODE_CPU_SHADER, fs->program, size);
+            fs->count = n;
+            memcpy(fs->slotAttrib, slotAttrib, sizeof slotAttrib);
+            S.st.fetchBuilds++;
+        }
+        fb.fs = fs; fb.vao = S.vao; fb.vaoSerial = vao->serial;
     }
+    FetchShader &fs = *fb.fs;
 
     bool switched = S.lastProgram != S.program;
     if (switched) {
         GX2SetShaderMode(p->mode);
-        GX2SetFetchShader(&fs.shader);
         GX2SetVertexShader(p->gvs);
         GX2SetPixelShader(p->gps);
         S.lastProgram = S.program;
+    }
+    if (S.lastFetch != &fs) {
+        GX2SetFetchShader(&fs.shader);
+        S.lastFetch = &fs;
+        S.st.fetchSwitches++;
     }
     if (p->clipUniform >= 0) {
         Uniform &c = p->uniforms[p->clipUniform];
@@ -748,6 +808,42 @@ GX2PrimitiveMode primitive(GLenum mode) {
     case GL_POINTS: return GX2_PRIMITIVE_MODE_POINTS;
     default: return GX2_PRIMITIVE_MODE_TRIANGLES;
     }
+}
+
+// After each frame's DrawDone: count it, read the switches set from the PC, and with
+// `remote set stats 1` log one line every 5 s.
+void frameStats() {
+    S.dbg.stats = wk_remote_knob("stats");
+    S.dbg.tiny = wk_remote_knob("tiny");
+    S.dbg.nofbo = wk_remote_knob("nofbo");
+    S.dbg.nodraw = wk_remote_knob("nodraw");
+    OSTime now = OSGetSystemTime();
+    if (S.frameT0) S.st.cpuNs += OSTicksToNanoseconds(now - S.frameT0);
+    S.frameT0 = now;
+    if (!S.dbg.stats) {
+        S.st = {};
+        S.statT0 = now;
+        return;
+    }
+    if (!S.frameTs) {
+        S.frameTs = (uint64_t *)gpuAlloc(64, 64);
+        if (S.frameTs) { S.frameTs[0] = S.frameTs[1] = WKGL_NO_TIMESTAMP; DCFlushRange(S.frameTs, 64); }
+    } else {
+        DCInvalidateRange(S.frameTs, 64);
+        uint64_t a = S.frameTs[0], b = S.frameTs[1];
+        bool ok = a != WKGL_NO_TIMESTAMP && b != WKGL_NO_TIMESTAMP && a != WKGL_BAD_TIMESTAMP && b != WKGL_BAD_TIMESTAMP;
+        if (ok) S.st.gpuNs += gpuTicksToNs(a, b);
+    }
+    S.st.frames++;
+    if (OSTicksToMilliseconds(now - S.statT0) < 5000 || !S.st.frames) return;
+    double n = (double)S.st.frames;
+    wk_log("wkgl %dx%d: %.1f fps, frame %.1f ms, GPU %.1f ms, %.0f draws, %.0fk verts, fetch shaders %u (+%.0f built), "
+           "%.0f switches%s%s%s",
+           FB_W, FB_H, n * 1e9 / (double)S.st.cpuNs, (double)S.st.cpuNs / n / 1e6, (double)S.st.gpuNs / n / 1e6,
+           S.st.draws / n, (double)S.st.verts / n / 1000, (unsigned)S.fetchCache.size(), S.st.fetchBuilds / n,
+           S.st.fetchSwitches / n, S.dbg.tiny ? " [tiny]" : "", S.dbg.nofbo ? " [nofbo]" : "", S.dbg.nodraw ? " [nodraw]" : "");
+    S.st = {};
+    S.statT0 = now;
 }
 
 } // namespace
@@ -830,6 +926,12 @@ int wkgl_SDL_GL_SetSwapInterval(int interval) {
 }
 void wkgl_SDL_GL_GetDrawableSize(SDL_Window *, int *w, int *h) { if (w) *w = FB_W; if (h) *h = FB_H; }
 void wkgl_SDL_GetWindowSize(SDL_Window *, int *w, int *h) { if (w) *w = FB_W; if (h) *h = FB_H; }
+GL_APICALL void GL_APIENTRY glGetQueryObjectui64vEXT(GLuint id, GLenum pname, GLuint64 *out);
+// Extension entry points: the games link the core ones directly.
+void *wkgl_SDL_GL_GetProcAddress(const char *name) {
+    if (name && !strcmp(name, "glGetQueryObjectui64vEXT")) return (void *)&glGetQueryObjectui64vEXT;
+    return nullptr;
+}
 
 void wkgl_SDL_GL_SwapWindow(SDL_Window *) {
     if (!S.ready) return;
@@ -856,11 +958,13 @@ void wkgl_SDL_GL_SwapWindow(SDL_Window *) {
         }
         GX2SetContextState(S.ctx);
     }
+    if (S.frameTs) GX2SampleBottomGPUCycle(&S.frameTs[1]);
     GX2CopyColorBufferToScanBuffer(&S.color, GX2_SCAN_TARGET_TV);
     GX2CopyColorBufferToScanBuffer(&S.color, GX2_SCAN_TARGET_DRC);
     GX2SwapScanBuffers();
     GX2Flush();
     GX2DrawDone();
+    frameStats();
     if (!S.scanEnabled) {
         GX2SetTVEnable(TRUE);
         GX2SetDRCEnable(TRUE);
@@ -875,6 +979,11 @@ void wkgl_SDL_GL_SwapWindow(SDL_Window *) {
     S.retired[0].clear();
     for (Buffer *b : S.buffers.items) if (b) b->drawn = false;
     bindTargets();
+    if (S.frameTs) { // the GPU is idle here: this marks the start of the next frame's work
+        S.frameTs[0] = S.frameTs[1] = WKGL_NO_TIMESTAMP;
+        DCFlushRange(S.frameTs, 64);
+        GX2SampleBottomGPUCycle(&S.frameTs[0]);
+    }
 }
 
 // ---- GL: errors, strings, state ---------------------------------------------
@@ -887,7 +996,7 @@ GL_APICALL const GLubyte *GL_APIENTRY glGetString(GLenum name) {
     case GL_RENDERER: return (const GLubyte *)"wkgl on GX2 (Wii U)";
     case GL_VERSION: return (const GLubyte *)"OpenGL ES 3.0 wkgl";
     case GL_SHADING_LANGUAGE_VERSION: return (const GLubyte *)"OpenGL ES GLSL ES 3.00";
-    case GL_EXTENSIONS: return (const GLubyte *)"";
+    case GL_EXTENSIONS: return (const GLubyte *)"GL_EXT_disjoint_timer_query";
     default: return (const GLubyte *)"";
     }
 }
@@ -945,6 +1054,7 @@ GL_APICALL void GL_APIENTRY glGetIntegerv(GLenum pname, GLint *out) {
     case GL_VIEWPORT: for (int i = 0; i < 4; i++) out[i] = S.vp[i]; break;
     case GL_FRAMEBUFFER_BINDING: *out = (GLint)S.fbo; break;
     case GL_NUM_EXTENSIONS: *out = 0; break;
+    case WKGL_GPU_DISJOINT: *out = S.disjoint; S.disjoint = false; break;
     default: *out = 0; break;
     }
 }
@@ -1112,13 +1222,59 @@ GL_APICALL GLenum GL_APIENTRY glCheckFramebufferStatus(GLenum) {
     return (c && c->allocated) || (d && d->allocated) ? GL_FRAMEBUFFER_COMPLETE : GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT;
 }
 
-// ---- GL: queries (timing only; no result is ever available) ---------------------
+// ---- GL: queries (GL_EXT_disjoint_timer_query's TIME_ELAPSED only) ---------------
+// Two bottom-of-pipe GPU timestamps around the measured work. Cemu never writes real
+// timestamps (on purpose), so there every result reads as disjoint and games drop it.
 
-GL_APICALL void GL_APIENTRY glGenQueries(GLsizei n, GLuint *out) { for (GLsizei i = 0; i < n; i++) out[i] = (GLuint)(i + 1); }
-GL_APICALL void GL_APIENTRY glDeleteQueries(GLsizei, const GLuint *) {}
-GL_APICALL void GL_APIENTRY glBeginQuery(GLenum, GLuint) {}
-GL_APICALL void GL_APIENTRY glEndQuery(GLenum) {}
-GL_APICALL void GL_APIENTRY glGetQueryObjectuiv(GLuint, GLenum, GLuint *out) { *out = 0; }
+GL_APICALL void GL_APIENTRY glGenQueries(GLsizei n, GLuint *out) {
+    for (GLsizei i = 0; i < n; i++) {
+        out[i] = S.queries.add();
+        Query *q = S.queries.get(out[i]);
+        q->ts = (uint64_t *)gpuAlloc(64, 64);
+        if (q->ts) { q->ts[0] = q->ts[1] = WKGL_NO_TIMESTAMP; DCFlushRange(q->ts, 64); }
+    }
+}
+GL_APICALL void GL_APIENTRY glDeleteQueries(GLsizei n, const GLuint *ids) {
+    for (GLsizei i = 0; i < n; i++) {
+        Query *q = S.queries.get(ids[i]);
+        if (q) retire(q->ts);
+        S.queries.remove(ids[i]);
+    }
+}
+GL_APICALL void GL_APIENTRY glBeginQuery(GLenum target, GLuint id) {
+    Query *q = S.queries.get(id);
+    if (target != WKGL_TIME_ELAPSED || !q || !q->ts || !S.ready || S.background) return;
+    q->ts[0] = q->ts[1] = WKGL_NO_TIMESTAMP;
+    DCFlushRange(q->ts, 64); // written back now, so no later eviction overwrites the GPU's values
+    GX2SampleBottomGPUCycle(&q->ts[0]);
+    S.activeQuery = id;
+}
+GL_APICALL void GL_APIENTRY glEndQuery(GLenum target) {
+    Query *q = S.queries.get(S.activeQuery);
+    S.activeQuery = 0;
+    if (target != WKGL_TIME_ELAPSED || !q || !q->ts || !S.ready || S.background) return;
+    GX2SampleBottomGPUCycle(&q->ts[1]);
+}
+static bool queryResult(GLuint id, uint64_t *ns) { // false while not written yet
+    Query *q = S.queries.get(id);
+    if (!q || !q->ts) { *ns = 0; return true; }
+    DCInvalidateRange(q->ts, 64);
+    uint64_t a = q->ts[0], b = q->ts[1];
+    if (a == WKGL_NO_TIMESTAMP || b == WKGL_NO_TIMESTAMP) return false;
+    if (a == WKGL_BAD_TIMESTAMP || b == WKGL_BAD_TIMESTAMP) { S.disjoint = true; *ns = 0; return true; } // Cemu
+    *ns = gpuTicksToNs(a, b);
+    return true;
+}
+GL_APICALL void GL_APIENTRY glGetQueryObjectuiv(GLuint id, GLenum pname, GLuint *out) {
+    uint64_t ns = 0;
+    bool ready = queryResult(id, &ns);
+    *out = pname == GL_QUERY_RESULT_AVAILABLE ? (GLuint)ready : (GLuint)ns;
+}
+GL_APICALL void GL_APIENTRY glGetQueryObjectui64vEXT(GLuint id, GLenum pname, GLuint64 *out) {
+    uint64_t ns = 0;
+    bool ready = queryResult(id, &ns);
+    *out = pname == GL_QUERY_RESULT_AVAILABLE ? (GLuint64)ready : (GLuint64)ns;
+}
 
 // ---- GL: buffers and vertex arrays ------------------------------------------
 
@@ -1232,7 +1388,7 @@ GL_APICALL void GL_APIENTRY glLinkProgram(GLuint pid) {
     p->log.clear();
     if (!loadProgramShaders(*p, vs->source, fs->source)) return;
     reflect(*p);
-    p->fetch.valid = false;
+    p->fetch = FetchBinding();
     p->linked = true;
 }
 GL_APICALL void GL_APIENTRY glGetProgramiv(GLuint pid, GLenum pname, GLint *out) {
@@ -1283,6 +1439,7 @@ GL_APICALL void GL_APIENTRY glUniformMatrix4fv(GLint loc, GLsizei n, GLboolean, 
 
 GL_APICALL void GL_APIENTRY glDrawArraysInstanced(GLenum mode, GLint first, GLsizei count, GLsizei instances) {
     if (count <= 0 || instances <= 0 || !prepareDraw()) return;
+    S.st.draws++; S.st.verts += (uint64_t)count * (uint64_t)instances;
     GX2DrawEx(primitive(mode), (uint32_t)count, (uint32_t)first, (uint32_t)instances);
 }
 GL_APICALL void GL_APIENTRY glDrawArrays(GLenum mode, GLint first, GLsizei count) { glDrawArraysInstanced(mode, first, count, 1); }
@@ -1292,6 +1449,7 @@ GL_APICALL void GL_APIENTRY glDrawElementsInstanced(GLenum mode, GLsizei count, 
     if (!b || !b->data) return;
     if (type != GL_UNSIGNED_INT && type != GL_UNSIGNED_SHORT) { WKLOG("unsupported index type 0x%x\n", type); return; }
     b->drawn = true;
+    S.st.draws++; S.st.verts += (uint64_t)count * (uint64_t)instances;
     GX2DrawIndexedEx(primitive(mode), (uint32_t)count, type == GL_UNSIGNED_INT ? GX2_INDEX_TYPE_U32 : GX2_INDEX_TYPE_U16,
                      (uint8_t *)b->data + (size_t)indices, 0, (uint32_t)instances);
 }

@@ -93,6 +93,9 @@ int wk_remote_capture_wanted(void); /* max width asked for, or 0 */
 void wk_remote_capture_submit(const unsigned char *rgba, int w, int h, int pitch);
 int wk_remote_button(SDL_GameControllerButton b);
 Sint16 wk_remote_axis(SDL_GameControllerAxis a);
+/* A named switch set from the PC with `remote set NAME VALUE` (0 until set). Lets kit
+ * code and games offer measuring and debugging modes without a rebuild. */
+int wk_remote_knob(const char *name);
 void wk_SDL_RenderPresent(SDL_Renderer *r);
 
 #ifdef __cplusplus

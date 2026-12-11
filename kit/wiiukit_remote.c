@@ -76,6 +76,30 @@ Sint16 wk_remote_axis(SDL_GameControllerAxis a) {
     return enabled && a >= 0 && a < SDL_CONTROLLER_AXIS_MAX ? vaxes[a] : 0;
 }
 
+/* ---- switches set from the PC -------------------------------------------- */
+
+#define KNOBS 32
+static char knob_name[KNOBS][24];
+static volatile int knob_val[KNOBS];
+static volatile int knob_count;
+
+int wk_remote_knob(const char *name) {
+    if (!enabled) return 0;
+    for (int i = 0; i < knob_count; i++)
+        if (!strcmp(knob_name[i], name)) return knob_val[i];
+    return 0;
+}
+
+static int set_knob(const char *name, int value) {
+    for (int i = 0; i < knob_count; i++)
+        if (!strcmp(knob_name[i], name)) { knob_val[i] = value; return 1; }
+    if (knob_count >= KNOBS || strlen(name) >= sizeof knob_name[0]) return 0;
+    strcpy(knob_name[knob_count], name);
+    knob_val[knob_count] = value;
+    knob_count++; /* published last: readers on other threads never see a half-written name */
+    return 1;
+}
+
 static SDL_JoystickID first_pad_id(void) {
     for (int i = 0; i < SDL_NumJoysticks(); i++)
         if (SDL_IsGameController(i)) return SDL_JoystickGetDeviceInstanceID(i);
@@ -336,6 +360,16 @@ static void handle(int fd, char *line) {
         sendf(fd, "log %lu\n", (unsigned long)off);
         if (text) send_all(fd, text, off);
         free(text);
+    } else if (!strcmp(cmd, "set")) {
+        if (a[0]) {
+            if (!set_knob(a, atoi(b))) { sendf(fd, "err too many switches\n"); return; }
+            sendf(fd, "ok %s=%d\n", a, atoi(b));
+        } else {
+            char list[KNOBS * 32] = "";
+            for (int i = 0; i < knob_count; i++)
+                snprintf(list + strlen(list), sizeof list - strlen(list), " %s=%d", knob_name[i], knob_val[i]);
+            sendf(fd, "ok%s\n", list);
+        }
     } else if (!strcmp(cmd, "quit")) {
         SDL_Event e;
         SDL_zero(e);
