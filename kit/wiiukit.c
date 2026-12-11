@@ -1,0 +1,370 @@
+#include "wiiukit.h"
+
+/* A port may force-include the kit's redirect headers into every source,
+ * this one included. Drop the redirects here so the drop-ins below reach
+ * the real SDL functions instead of calling themselves. */
+#undef SDL_GetBasePath
+#undef SDL_GetPrefPath
+#undef SDL_GameControllerGetAxis
+#undef SDL_GameControllerGetButton
+#undef SDL_CreateWindowAndRenderer
+#undef SDL_CreateTexture
+#undef SDL_ConvertSurfaceFormat
+#undef SDL_RenderPresent
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#ifdef __WIIU__
+#include <whb/log.h>
+#include <whb/log_cafe.h>
+#include <whb/log_udp.h>
+#define WK_SD_ROOT "fs:/vol/external01"
+#define WK_BUNDLE_CONTENT "/vol/content"
+#endif
+
+#ifndef WK_CONTENT_DIR
+#define WK_CONTENT_DIR "content"
+#endif
+
+#define WK_PATH_MAX 512
+
+static char app[64] = "wiiukit-app";
+static char data_root[WK_PATH_MAX];
+static char save_root[WK_PATH_MAX];
+static int inited;
+
+static int dir_exists(const char *p) {
+    struct stat st;
+    return stat(p, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+void wk_log(const char *fmt, ...) {
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+#ifdef __WIIU__
+    WHBLogPrint(buf);
+#else
+    fprintf(stderr, "%s\n", buf);
+#endif
+    wk_remote_log(buf);
+}
+
+#ifdef __WIIU__
+/* SDL_Log output, sent where wk_log goes: the system log (Cemu shows it) and UDP
+ * (`./wiiu log` on a PC on the same network shows it from a real console). */
+static void SDLCALL sdl_log_to_whb(void *ud, int category, SDL_LogPriority priority, const char *msg) {
+    (void)ud; (void)category;
+    static const char *names[] = {"", "VERBOSE", "DEBUG", "INFO", "WARN", "ERROR", "CRITICAL"};
+    char line[512];
+    snprintf(line, sizeof line, "SDL %s: %s", priority > 0 && priority < 7 ? names[priority] : "", msg);
+    WHBLogPrint(line);
+    wk_remote_log(line);
+}
+#endif
+
+void wk_init(const char *app_name) {
+    if (inited) return;
+    inited = 1;
+    if (app_name && *app_name) snprintf(app, sizeof app, "%s", app_name);
+
+#ifdef __WIIU__
+    WHBLogCafeInit();
+    WHBLogUdpInit();
+    SDL_LogSetOutputFunction(sdl_log_to_whb, NULL);
+    if (dir_exists(WK_BUNDLE_CONTENT))
+        snprintf(data_root, sizeof data_root, "%s", WK_BUNDLE_CONTENT);
+    else
+        snprintf(data_root, sizeof data_root, WK_SD_ROOT "/wiiu/apps/%s/content", app);
+    snprintf(save_root, sizeof save_root, WK_SD_ROOT "/wiiu/apps/%s/save", app);
+    mkdir(WK_SD_ROOT "/wiiu", 0777);
+    mkdir(WK_SD_ROOT "/wiiu/apps", 0777);
+    {
+        char appdir[WK_PATH_MAX];
+        snprintf(appdir, sizeof appdir, WK_SD_ROOT "/wiiu/apps/%s", app);
+        mkdir(appdir, 0777);
+    }
+    mkdir(save_root, 0777);
+#else
+    const char *env = SDL_getenv("WK_DATA_DIR");
+    snprintf(data_root, sizeof data_root, "%s", env && *env ? env : WK_CONTENT_DIR);
+    char *pref = SDL_GetPrefPath("wiiukit", app); /* creates the directory */
+    if (pref) {
+        size_t n = strlen(pref);
+        if (n && (pref[n - 1] == '/' || pref[n - 1] == '\\')) pref[n - 1] = 0;
+        snprintf(save_root, sizeof save_root, "%s", pref);
+        SDL_free(pref);
+    } else {
+        snprintf(save_root, sizeof save_root, ".");
+    }
+#endif
+    wk_log("wiiukit: app=%s data=%s save=%s", app, data_root, save_root);
+    wk_remote_start(app);
+}
+
+void wk_shutdown(void) {
+    if (!inited) return;
+    inited = 0;
+#ifndef __WIIU__
+    wk_remote_stop();
+#endif
+#ifdef __WIIU__
+    /* SDL_Quit hands the console back cleanly (ProcUI). A game that returns from main
+     * without calling it would leave the console hanging; calling it twice is harmless. */
+    wk_remote_stop();
+    SDL_Quit();
+    WHBLogUdpDeinit();
+    WHBLogCafeDeinit();
+#endif
+}
+
+static const char *join(const char *root, const char *rel) {
+    static char bufs[4][WK_PATH_MAX];
+    static int next;
+    char *b = bufs[next];
+    next = (next + 1) % 4;
+    if (!inited) wk_init(NULL);
+    while (rel && *rel == '/') rel++;
+    snprintf(b, WK_PATH_MAX, "%s/%s", root, rel ? rel : "");
+    return b;
+}
+
+const char *wk_data_path(const char *rel) {
+    if (!inited) wk_init(NULL);
+    return join(data_root, rel);
+}
+
+const char *wk_save_path(const char *rel) {
+    if (!inited) wk_init(NULL);
+    return join(save_root, rel);
+}
+
+char *wk_SDL_GetBasePath(void) {
+    char buf[WK_PATH_MAX];
+    snprintf(buf, sizeof buf, "%s", wk_data_path(""));
+    return SDL_strdup(buf); /* wk_data_path("") already ends in '/' */
+}
+
+char *wk_SDL_GetPrefPath(const char *org, const char *app_name) {
+    (void)org; (void)app_name;
+    char buf[WK_PATH_MAX];
+    snprintf(buf, sizeof buf, "%s", wk_save_path(""));
+    return SDL_strdup(buf);
+}
+
+SDL_Surface *wk_SDL_ConvertSurfaceFormat_bytes(SDL_Surface *src, Uint32 format, Uint32 flags) {
+#if SDL_BYTEORDER == SDL_BIG_ENDIAN
+    switch (format) {
+    case SDL_PIXELFORMAT_ABGR8888: format = SDL_PIXELFORMAT_RGBA8888; break; /* bytes R G B A */
+    case SDL_PIXELFORMAT_RGBA8888: format = SDL_PIXELFORMAT_ABGR8888; break; /* bytes A B G R */
+    case SDL_PIXELFORMAT_ARGB8888: format = SDL_PIXELFORMAT_BGRA8888; break; /* bytes B G R A */
+    case SDL_PIXELFORMAT_BGRA8888: format = SDL_PIXELFORMAT_ARGB8888; break; /* bytes A R G B */
+    default: break;
+    }
+#endif
+    return SDL_ConvertSurfaceFormat(src, format, flags);
+}
+
+/* ---- pad as keyboard ---------------------------------------------------- */
+
+static const WkKeyMap default_map[] = {
+    { SDL_CONTROLLER_BUTTON_DPAD_UP, SDLK_UP },
+    { SDL_CONTROLLER_BUTTON_DPAD_DOWN, SDLK_DOWN },
+    { SDL_CONTROLLER_BUTTON_DPAD_LEFT, SDLK_LEFT },
+    { SDL_CONTROLLER_BUTTON_DPAD_RIGHT, SDLK_RIGHT },
+    { SDL_CONTROLLER_BUTTON_A, SDLK_RETURN },
+    { SDL_CONTROLLER_BUTTON_B, SDLK_ESCAPE },
+    { SDL_CONTROLLER_BUTTON_X, SDLK_SPACE },
+    { SDL_CONTROLLER_BUTTON_Y, SDLK_z },
+    { SDL_CONTROLLER_BUTTON_LEFTSHOULDER, SDLK_a },
+    { SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, SDLK_s },
+    { SDL_CONTROLLER_BUTTON_START, SDLK_p },
+    { SDL_CONTROLLER_BUTTON_BACK, SDLK_TAB },
+};
+
+#define WK_MAX_MAP 32
+#define WK_STICK_ON 16000
+#define WK_STICK_OFF 10000
+
+static WkKeyMap keymap[WK_MAX_MAP];
+static int keymap_count;
+static int stick_arrows;
+static int watch_added;
+static int stick_state[4]; /* left, right, up, down */
+
+static void push_key(SDL_Keycode key, int down) {
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = down ? SDL_KEYDOWN : SDL_KEYUP;
+    e.key.timestamp = SDL_GetTicks();
+    e.key.state = down ? SDL_PRESSED : SDL_RELEASED;
+    e.key.keysym.sym = key;
+    e.key.keysym.scancode = SDL_GetScancodeFromKey(key);
+    SDL_Window *w = SDL_GetKeyboardFocus();
+    if (!w) w = SDL_GetMouseFocus();
+    e.key.windowID = w ? SDL_GetWindowID(w) : 0;
+    /* Games that poll SDL_GetKeyboardState() instead of reading events: the
+     * returned array is SDL's own live state, so update it as well. */
+    if (e.key.keysym.scancode != SDL_SCANCODE_UNKNOWN)
+        ((Uint8 *)SDL_GetKeyboardState(NULL))[e.key.keysym.scancode] = (Uint8)(down ? 1 : 0);
+    SDL_PushEvent(&e);
+}
+
+static void stick_dir(int idx, int active, SDL_Keycode key) {
+    if (active != stick_state[idx]) {
+        stick_state[idx] = active;
+        push_key(key, active);
+    }
+}
+
+static int axis_state(int value, int was_on) {
+    int mag = value < 0 ? -value : value;
+    return mag > (was_on ? WK_STICK_OFF : WK_STICK_ON);
+}
+
+static int SDLCALL pad_watch(void *userdata, SDL_Event *ev) {
+    (void)userdata;
+    switch (ev->type) {
+    case SDL_CONTROLLERDEVICEADDED:
+        SDL_GameControllerOpen(ev->cdevice.which);
+        break;
+    case SDL_CONTROLLERBUTTONDOWN:
+    case SDL_CONTROLLERBUTTONUP:
+        for (int i = 0; i < keymap_count; i++)
+            if (keymap[i].button == ev->cbutton.button)
+                push_key(keymap[i].key, ev->type == SDL_CONTROLLERBUTTONDOWN);
+        break;
+    case SDL_CONTROLLERAXISMOTION:
+        if (!stick_arrows) break;
+        if (ev->caxis.axis == SDL_CONTROLLER_AXIS_LEFTX) {
+            int v = ev->caxis.value;
+            stick_dir(0, v < 0 && axis_state(v, stick_state[0]), SDLK_LEFT);
+            stick_dir(1, v > 0 && axis_state(v, stick_state[1]), SDLK_RIGHT);
+        } else if (ev->caxis.axis == SDL_CONTROLLER_AXIS_LEFTY) {
+            int v = ev->caxis.value;
+            stick_dir(2, v < 0 && axis_state(v, stick_state[2]), SDLK_UP);
+            stick_dir(3, v > 0 && axis_state(v, stick_state[3]), SDLK_DOWN);
+        }
+        break;
+    }
+    return 0;
+}
+
+void wk_pad_as_keyboard(const WkKeyMap *map, int count, int stick_as_arrows) {
+    if (!map) {
+        map = default_map;
+        count = (int)(sizeof default_map / sizeof default_map[0]);
+    }
+    if (count > WK_MAX_MAP) count = WK_MAX_MAP;
+    memcpy(keymap, map, (size_t)count * sizeof *map);
+    keymap_count = count;
+    stick_arrows = stick_as_arrows;
+
+    if (!SDL_WasInit(SDL_INIT_GAMECONTROLLER)) SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
+    if (!watch_added) {
+        SDL_AddEventWatch(pad_watch, NULL);
+        watch_added = 1;
+    }
+    /* Controllers present before the watch was installed. Opening one twice
+     * only bumps its reference count. */
+    for (int i = 0; i < SDL_NumJoysticks(); i++)
+        if (SDL_IsGameController(i)) SDL_GameControllerOpen(i);
+}
+
+/* ---- window ------------------------------------------------------------- */
+
+int wk_create_window_and_renderer(int width, int height, Uint32 window_flags,
+                                  SDL_Window **window, SDL_Renderer **renderer) {
+#ifdef __WIIU__
+    /* The TV is 1280x720 whatever the game asks for: open that and let SDL
+     * scale the game's own resolution into it, keeping the aspect ratio. */
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
+    if (SDL_CreateWindowAndRenderer(1280, 720, window_flags, window, renderer) != 0) return -1;
+    SDL_RenderSetLogicalSize(*renderer, width, height);
+    return 0;
+#else
+    return SDL_CreateWindowAndRenderer(width, height, window_flags, window, renderer);
+#endif
+}
+
+SDL_Texture *wk_create_texture(SDL_Renderer *renderer, Uint32 format, int access, int w, int h) {
+#ifdef __WIIU__
+    /* Render-target textures in a non-native format (e.g. ARGB8888) come out
+     * with their colour channels rotated on the Wii U renderer. Nothing can
+     * read a target texture's pixel layout directly, so use the renderer's
+     * native format for those. */
+    if (access == SDL_TEXTUREACCESS_TARGET) {
+        SDL_RendererInfo info;
+        if (SDL_GetRendererInfo(renderer, &info) == 0 && info.num_texture_formats > 0)
+            format = info.texture_formats[0];
+    }
+#endif
+    return SDL_CreateTexture(renderer, format, access, w, h);
+}
+
+/* ---- any-pad mode --------------------------------------------------------- */
+
+#define WK_MAX_PADS 8
+static SDL_GameController *all_pads[WK_MAX_PADS];
+static int any_pads_on;
+
+static void any_pad_open(int index) {
+    if (!SDL_IsGameController(index)) return;
+    SDL_GameController *c = SDL_GameControllerOpen(index);
+    if (!c) return;
+    for (int i = 0; i < WK_MAX_PADS; i++)
+        if (all_pads[i] == c) { SDL_GameControllerClose(c); return; } /* already held: drop the extra reference */
+    for (int i = 0; i < WK_MAX_PADS; i++)
+        if (!all_pads[i]) {
+            all_pads[i] = c;
+            wk_log("wiiukit: controller %d: %s", index, SDL_GameControllerName(c) ? SDL_GameControllerName(c) : "?");
+            return;
+        }
+    SDL_GameControllerClose(c);
+}
+
+static int SDLCALL any_pad_watch(void *userdata, SDL_Event *ev) {
+    (void)userdata;
+    if (ev->type == SDL_CONTROLLERDEVICEADDED) {
+        any_pad_open(ev->cdevice.which);
+    } else if (ev->type == SDL_CONTROLLERDEVICEREMOVED) {
+        SDL_GameController *c = SDL_GameControllerFromInstanceID(ev->cdevice.which);
+        for (int i = 0; i < WK_MAX_PADS; i++)
+            if (c && all_pads[i] == c) { all_pads[i] = NULL; SDL_GameControllerClose(c); }
+    }
+    return 0;
+}
+
+void wk_pads_any(void) {
+    if (any_pads_on) return;
+    any_pads_on = 1;
+    if (!SDL_WasInit(SDL_INIT_GAMECONTROLLER)) SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
+    SDL_AddEventWatch(any_pad_watch, NULL);
+    for (int i = 0; i < SDL_NumJoysticks(); i++) any_pad_open(i);
+}
+
+Sint16 wk_SDL_GameControllerGetAxis(SDL_GameController *pad, SDL_GameControllerAxis axis) {
+    Sint16 remote = wk_remote_axis(axis);
+    if (remote) return remote;
+    if (!any_pads_on) return SDL_GameControllerGetAxis(pad, axis);
+    int best = 0;
+    for (int i = 0; i < WK_MAX_PADS; i++) {
+        if (!all_pads[i]) continue;
+        int v = SDL_GameControllerGetAxis(all_pads[i], axis);
+        if ((v < 0 ? -v : v) > (best < 0 ? -best : best)) best = v;
+    }
+    return (Sint16)best;
+}
+
+Uint8 wk_SDL_GameControllerGetButton(SDL_GameController *pad, SDL_GameControllerButton button) {
+    if (wk_remote_button(button)) return 1;
+    if (!any_pads_on) return SDL_GameControllerGetButton(pad, button);
+    for (int i = 0; i < WK_MAX_PADS; i++)
+        if (all_pads[i] && SDL_GameControllerGetButton(all_pads[i], button)) return 1;
+    return 0;
+}

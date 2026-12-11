@@ -1,0 +1,147 @@
+# Wii U porting kit for SDL2 games
+
+Cross-compiles an SDL2 game (C or C++, CMake) for the Wii U using devkitPro's
+devkitPPC + wut + the official SDL2 port, with a small layer (`kit/`) that
+hides the platform differences so the same sources still build on desktop.
+
+## Setup after a fresh clone
+
+Not in git, and fetched or built separately:
+
+- `tools/cafeglsl/`: the CafeGLSL 1.0.0-rc1 release. From
+  https://github.com/Exzap/CafeGLSL/releases/tag/v1.0.0-rc1 unpack
+  `cafeglsl-1.0.0-rc1-linux-x86_64.tar.xz` into `tools/cafeglsl/linux-x86_64/`
+  and `cafeglsl-1.0.0-rc1-wiiu-ppc.tar.xz` into `tools/cafeglsl/wiiu-ppc/`
+  (both `--strip-components=1`). Needed for OpenGL games only.
+- `Cemu/`: `git clone https://github.com/cemu-project/Cemu`, check out commit
+  `1baf219c` (newer `main` crashed in its buffer cache), apply
+  `kit/cemu-autoshot.patch` (automatic screenshots for `./wiiu shots`, audio
+  logging), and build per its BUILD.md. The official AppImage does not work on
+  Ubuntu 26.04.
+- The build VM `wiiu-build` (fcvm, image `devkitpro/devkitppc`) is created by
+  `./wiiu build` on first use, unless devkitPro is installed natively.
+
+## Use
+
+    ./wiiu new mygame          # copy template/ to ./mygame
+    ./wiiu build mygame        # -> mygame/build-wiiu/
+    ./wiiu send mygame/build-wiiu/mygame.rpx 192.168.1.50
+    ./wiiu log                 # console log over UDP 4405
+
+`build` works on any CMake project directory, not only ones inside this folder.
+It runs natively if devkitPro is installed (`$DEVKITPRO`), otherwise inside the
+fcvm VM `wiiu-build` (image `devkitppc`, from `devkitpro/devkitppc`).
+
+Build output:
+
+| File | For |
+|---|---|
+| `NAME.wuhb` | Aroma: copy to `sd:/wiiu/apps/`. Assets are inside the bundle. |
+| `sdcard/wiiu/apps/NAME/` | Old Homebrew Launcher (Haxchi/Tiramisu era): copy the folder to the SD card. Assets sit in `content/`. |
+| `NAME.rpx` | Cemu, or `./wiiu send`. |
+
+## Porting a game
+
+1. Add a `CMakeLists.txt` that includes `kit/wiiukit.cmake` and calls
+   `wiiukit_setup(target NAME .. AUTHOR .. SDL_LIBS ttf mixer image CONTENT data)`.
+2. Call `wk_init("name")` at start and `wk_shutdown()` at exit.
+3. Replace asset paths with `wk_data_path("rel/path")` and save/config paths
+   with `wk_save_path("file")`.
+4. Keyboard-only game: call `wk_pad_as_keyboard(NULL, 0, 1)` after `SDL_Init`;
+   buttons arrive as key events (default map in `kit/wiiukit.h`).
+5. Handle `SDL_QUIT` and return from `main` (the HOME button needs it).
+6. Game with its own gamepad code that opens controller 0 only: call
+   `wk_pads_any()` and force-include `kit/wiiukit_pads.h`, or a Pro Controller
+   is ignored (index 0 is always the GamePad).
+
+## Remote control (testing on the console)
+
+With an empty file `wiiu/wiiukit-remote` on the SD card (`./wiiu sdcard --remote`
+adds it), every kit game can be driven from a PC on the same network:
+
+    ./wiiu remote find
+    ./wiiu remote "press a; wait 1500; shot"         # PNG into shots/
+    ./wiiu remote "axis zr 1; wait 2000; axis zr 0; log"
+
+`./wiiu remote help` lists the commands. Delete the file to turn it off.
+
+## Platform notes
+
+- No OpenGL. Use `SDL_Renderer`; raw GL code needs a GX2 rewrite.
+- Big-endian 32-bit PowerPC: check binary file loaders and save formats.
+- 1280x720 is the natural TV size; the gamepad screen is 854x480. One window
+  is mirrored to both. For different content per screen create two windows
+  with `SDL_WINDOW_WIIU_TV_ONLY` and `SDL_WINDOW_WIIU_GAMEPAD_ONLY`.
+- Gamepad touch arrives as touch events and as emulated mouse events.
+- Audio is 48 kHz natively.
+
+## Emulator
+
+`./wiiu run mygame` launches the build in Cemu, built from source in `Cemu/`
+(`Cemu/bin/Cemu_release`; override with `CEMU=/path`). The official AppImage
+does not work on Ubuntu 26.04: it never starts the emulated program.
+Cemu's emulated SD card is `~/.local/share/Cemu/sdcard/`. Map a keyboard or
+controller to the emulated GamePad under Options > Input settings first.
+
+`./wiiu shots mygame 20 3` runs it for 20 seconds, saves the TV picture every
+3 seconds to `shots/` and stops. It relies on a small local change to Cemu
+(`kit/cemu-autoshot.patch`: `CEMU_AUTOSHOT` / `CEMU_AUTOSHOT_DIR`), since a
+Wayland desktop does not let other programs take screenshots.
+
+Renderer quirk found this way: render-target textures created as ARGB8888
+show rotated colour channels. Create them through `wk_create_texture`.
+
+## Ports
+
+`ports/NAME/` holds a port that compiles a game's sources from its own
+repository without modifying them: a `CMakeLists.txt`, a small `port_main.c`
+(paths, button map, then the game's renamed `main`), and `wiiu.mounts` listing
+the game's folder so the build VM can read it.
+
+- `ports/quabricks` — Quabricks (`../sdl2-tetris`). D-pad move/soft drop,
+  Up or R hard drop, A/B rotate, X/Y/L hold, Plus = Enter, Minus = Esc.
+- `ports/city-taxi` — Pastel Taxi (`../low-poly-city-taxi`), OpenGL ES via
+  wkgl. Uses the game's own gamepad support.
+- `ports/race` — Low Poly Race (`../low-poly-race`). Draws correctly on a real
+  Wii U but runs at ~2 fps there; in Cemu its 3D world is drawn wrong (a Cemu
+  fault, see the skill).
+  No online play (the console has no IPv6, which the bundled ENet expects)
+  and no issue reports. `-DRACE_ARGS="--ai --race 1 --press EEEE"` makes a
+  self-driving test build.
+
+## OpenGL ES
+
+The Wii U has no OpenGL. `kit/gl/wkgl.cpp` implements the subset of OpenGL ES
+3.0 the low-poly games use on top of GX2. Shaders are compiled at build time by
+CafeGLSL (`tools/cafeglsl/`, release 1.0.0-rc1 from github.com/Exzap/CafeGLSL)
+and found at link time by a hash of the GLSL source text.
+
+    wiiukit_use_gl(target)                         # GLESv2 on desktop, wkgl on Wii U
+    wiiukit_gl_shaders(target SOURCES render.cpp)  # VS_x / FS_x raw string literals
+
+Shader text a game composes at run time is dumped by wkgl to the app's save
+folder; `./wiiu collect-shaders ports/NAME APP` moves it into
+`ports/NAME/shaders/`, where the next build compiles it.
+
+Covered: programs and loose uniforms, VAOs/VBOs, instancing, indexed draws,
+RGBA8/R8/depth textures, shadow samplers, framebuffer objects, the usual
+raster state. `gltests/` holds plain GLES3 test programs to compare against
+desktop. `ports/city-taxi` (Pastel Taxi) runs on it in Cemu.
+
+Resolution: wkgl draws at the TV's resolution (1080p when the console is set
+to it). An empty file `content/wkgl-720p` in the app's folder on the SD card
+forces 720p, which is faster.
+
+While a game runs on the console, `./wiiu log` on a PC on the same network
+prints its log, including the game's own `SDL_Log` lines (frame times).
+
+Debugging aids: an empty `wkgl-verbose` file in a build's content makes wkgl
+log each program's uniform layout, stage wiring and first-draw values;
+`ports/NAME/shader-override/NAME.frag|.vert` is compiled in place of the
+game's shader of that name (same hash), for showing intermediate values.
+
+`kit/compat/` holds what some games need to build at all: IPv6 and
+`getifaddrs` stand-ins, and 64-bit atomics (linked automatically).
+
+The full porting recipe and the list of known traps is the
+`sdl-wiiu-porting` skill (`~/.claude/skills/sdl-wiiu-porting/SKILL.md`).

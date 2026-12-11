@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Wii U porting kit driver.
+#   ./wiiu new NAME            copy the template to ./NAME
+#   ./wiiu build DIR [target]  cross-compile DIR (CMake project) into DIR/build-wiiu
+#   ./wiiu run DIR|FILE        launch a build in the Cemu emulator (./Cemu, built from source)
+#   ./wiiu shots DIR|FILE [SECS] [EVERY]  run in Cemu for SECS (20), saving a screenshot
+#                              every EVERY seconds (3) into ./shots/, then stop it
+#   ./wiiu collect-shaders DIR APP   move shader sources that wkgl could not find precompiled
+#                              (dumped to APP's save folder in Cemu) into DIR/shaders/
+#   ./wiiu sdcard [--aroma] [--remote] [DIR...]  gather built projects into ./sdcard/ (default:
+#                              template + all ports) for the Homebrew Launcher; --aroma adds .wuhb
+#                              bundles, --remote adds wiiu/wiiukit-remote (remote control on)
+#   ./wiiu remote CMD...         drive a running game over the network (kit/remote.py help)
+#   ./wiiu shell               shell inside the build environment
+#   ./wiiu send FILE.rpx IP    push a build to the console over the network (wiiload)
+#   ./wiiu log                 print the console's UDP log (port 4405)
+# Builds run natively when devkitPro is installed ($DEVKITPRO), otherwise in
+# the fcvm sandbox VM "wiiu-build" made from the devkitpro/devkitppc image.
+set -euo pipefail
+
+KIT_ROOT=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+VM=wiiu-build
+IMAGE=devkitppc
+
+native() { [ -n "${DEVKITPRO:-}" ] && [ -x "$DEVKITPRO/portlibs/wiiu/bin/powerpc-eabi-cmake" ]; }
+
+vm_up() {
+    if ! fcvm inspect "$VM" >/dev/null 2>&1; then
+        mk() { fcvm create "$VM" "$IMAGE" --vcpus 4 --mem 4096 --idle --idle-stop 2h -v "$KIT_ROOT:$KIT_ROOT" >/dev/null; }
+        mk 2>/dev/null || { fcvm import devkitpro/devkitppc:latest "$IMAGE"; mk; }
+    fi
+    fcvm exec "$VM" true >/dev/null 2>&1 || { fcvm start "$VM" >/dev/null; sleep 2; }
+}
+
+vm_mount() { # make a host directory visible in the VM at the same path
+    case "$1/" in "$KIT_ROOT"/*) return ;; esac
+    fcvm exec "$VM" test -d "$1" 2>/dev/null || fcvm mount "$VM" "$1:$1${2:+:$2}" >/dev/null
+}
+
+extra_mounts() { # DIR/wiiu.mounts lists other source folders the build reads (one per line, relative to DIR)
+    native && return 0
+    [ -f "$1/wiiu.mounts" ] || return 0
+    vm_up
+    while read -r m; do
+        [ -n "$m" ] && vm_mount "$(cd "$1" && readlink -f "$m")" ro
+    done < "$1/wiiu.mounts"
+}
+
+run() { # run a command in the build environment, in directory $1
+    local dir=$1; shift
+    if native; then (cd "$dir" && "$@"); else vm_up; vm_mount "$dir"; fcvm exec -w "$dir" "$VM" "$@"; fi
+}
+
+cmd=${1:-help}; shift || true
+case $cmd in
+new)
+    name=${1:?usage: wiiu new NAME}
+    [ -e "$KIT_ROOT/$name" ] && { echo "$name already exists" >&2; exit 1; }
+    cp -r "$KIT_ROOT/template" "$KIT_ROOT/$name"
+    sed -i "s/hello/$name/g" "$KIT_ROOT/$name/CMakeLists.txt"
+    sed -i "s/wk_init(\"hello\")/wk_init(\"$name\")/" "$KIT_ROOT/$name/main.c"
+    echo "created $KIT_ROOT/$name — build with: ./wiiu build $name"
+    ;;
+build)
+    dir=$(readlink -f "${1:?usage: wiiu build DIR [target]}")
+    extra_mounts "$dir"
+    run "$dir" /opt/devkitpro/portlibs/wiiu/bin/powerpc-eabi-cmake -S . -B build-wiiu -G Ninja -DCMAKE_BUILD_TYPE=Release
+    run "$dir" cmake --build build-wiiu ${2:+--target "$2"}
+    echo "output in $dir/build-wiiu:"
+    ls -1 "$dir"/build-wiiu/*.rpx "$dir"/build-wiiu/*.wuhb 2>/dev/null || true
+    ;;
+run)
+    t=$(readlink -f "${1:?usage: wiiu run DIR|FILE}")
+    if [ -d "$t" ]; then t=$(ls "$t"/build-wiiu/*.wuhb 2>/dev/null | head -1); fi
+    [ -f "$t" ] || { echo "nothing to run; build first" >&2; exit 1; }
+    cemu=${CEMU:-$KIT_ROOT/Cemu/bin/Cemu_release}
+    [ -x "$cemu" ] || { echo "Cemu not found at $cemu (build ./Cemu or set CEMU=/path/to/cemu)" >&2; exit 1; }
+    exec "$cemu" -g "$t"
+    ;;
+shots)
+    t=$(readlink -f "${1:?usage: wiiu shots DIR|FILE [SECS] [EVERY]}")
+    if [ -d "$t" ]; then t=$(ls "$t"/build-wiiu/*.wuhb 2>/dev/null | head -1); fi
+    [ -f "$t" ] || { echo "nothing to run; build first" >&2; exit 1; }
+    cemu=${CEMU:-$KIT_ROOT/Cemu/bin/Cemu_release}
+    out=$KIT_ROOT/shots; rm -rf "$out"; mkdir -p "$out"
+    # needs the Cemu build patched with kit/cemu-autoshot.patch
+    CEMU_AUTOSHOT=${3:-3} CEMU_AUTOSHOT_DIR=$out "$cemu" -g "$t" >/dev/null 2>&1 &
+    pid=$!
+    sleep "${2:-20}"
+    if kill -0 $pid 2>/dev/null; then kill -9 $pid; else echo "Cemu exited early (crash?) - see ~/.local/share/Cemu/log.txt" >&2; fi
+    ls -1 "$out"/*.png 2>/dev/null || echo "no screenshots were saved" >&2
+    ;;
+collect-shaders)
+    dir=$(readlink -f "${1:?usage: wiiu collect-shaders DIR APP}"); app=${2:?usage: wiiu collect-shaders DIR APP}
+    src=${CEMU_SDCARD:-$HOME/.local/share/Cemu/sdcard}/wiiu/apps/$app/save
+    mkdir -p "$dir/shaders"; n=0
+    for v in "$src"/*.vert; do
+        [ -f "$v" ] && [ -f "${v%.vert}.frag" ] || continue
+        mv "$v" "${v%.vert}.frag" "$dir/shaders/"; n=$((n + 1))
+    done
+    echo "collected $n shader pair(s) into $dir/shaders - rebuild to compile them"
+    ;;
+sdcard)
+    out=$KIT_ROOT/sdcard
+    aroma=0; remote=0
+    while :; do case "${1:-}" in --aroma) aroma=1; shift ;; --remote) remote=1; shift ;; *) break ;; esac; done
+    [ $# -gt 0 ] || set -- "$KIT_ROOT/template" "$KIT_ROOT"/ports/*/
+    mkdir -p "$out/wiiu/apps"
+    for d in "$@"; do
+        b=$(readlink -f "$d")/build-wiiu
+        [ -d "$b/sdcard/wiiu/apps" ] || { echo "skipping $d (not built)" >&2; continue; }
+        # old Homebrew Launcher layout: wiiu/apps/APP/{APP.rpx, meta.xml, content/}
+        cp -r "$b/sdcard/wiiu/apps/." "$out/wiiu/apps/"
+        # Aroma bundle beside it, only when asked (the Homebrew Launcher ignores it)
+        [ $aroma = 1 ] && for w in "$b"/*.wuhb; do [ -f "$w" ] && cp "$w" "$out/wiiu/apps/"; done
+    done
+    if [ $remote = 1 ]; then
+        : > "$out/wiiu/wiiukit-remote"
+        echo "remote control is ON for every kit game (delete wiiu/wiiukit-remote on the card to turn it off)"
+    fi
+    echo "copy the 'wiiu' folder inside $out onto the root of the SD card (merge with the existing one)"
+    du -sh "$out"; ls -1 "$out/wiiu/apps"
+    ;;
+remote)
+    exec python3 "$KIT_ROOT/kit/remote.py" "$@"
+    ;;
+shell)
+    if native; then exec bash; else vm_up; exec fcvm shell "$VM"; fi
+    ;;
+send)
+    file=$(readlink -f "${1:?usage: wiiu send FILE.rpx IP}"); ip=${2:?usage: wiiu send FILE.rpx IP}
+    if native; then WIILOAD=tcp:$ip wiiload "$file"
+    else vm_up; vm_mount "$(dirname "$file")"; fcvm exec -e WIILOAD="tcp:$ip" "$VM" wiiload "$file"; fi
+    ;;
+log)
+    echo "listening for Wii U logs on UDP 4405 (Ctrl-C to stop)" >&2
+    exec nc -ul 4405
+    ;;
+*)
+    sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+    ;;
+esac

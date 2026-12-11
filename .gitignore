@@ -1,0 +1,16 @@
+# build output
+build-*/
+/sdcard/
+/shots/
+
+# Cemu: its own git clone, built from source (see README: Emulator)
+/Cemu/
+
+# downloaded tools (see README: OpenGL ES - CafeGLSL 1.0.0-rc1 release)
+/tools/
+
+# the console's address, written by `./wiiu remote find`
+/.wiiu-host
+
+# shader-override folders are temporary debugging aids (see the skill)
+shader-override/

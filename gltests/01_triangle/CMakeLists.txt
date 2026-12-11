@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.13)
+project(gltri CXX C)
+include(${CMAKE_CURRENT_SOURCE_DIR}/../../kit/wiiukit.cmake)
+add_executable(gltri main.cpp)
+wiiukit_setup(gltri NAME "wkgl triangle" AUTHOR "wiiukit")
+wiiukit_use_gl(gltri)
+wiiukit_gl_shaders(gltri SOURCES main.cpp PAIRS VS:FS)

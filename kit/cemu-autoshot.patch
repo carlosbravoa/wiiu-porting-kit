@@ -1,0 +1,70 @@
+diff --git a/src/audio/CubebAPI.cpp b/src/audio/CubebAPI.cpp
+index f6d5d516..deabd4f4 100644
+--- a/src/audio/CubebAPI.cpp
++++ b/src/audio/CubebAPI.cpp
+@@ -172,6 +172,7 @@ bool CubebAPI::InitializeStatic()
+ 		cemuLog_log(LogType::Force, "can't create cubeb audio api");
+ 		return false;
+ 	}
++	cemuLog_log(LogType::Force, "Cubeb backend: {}", cubeb_get_backend_id(s_context));
+ 	return true;
+ }
+ 
+diff --git a/src/audio/IAudioAPI.cpp b/src/audio/IAudioAPI.cpp
+index dc266eed..0b6b44cb 100644
+--- a/src/audio/IAudioAPI.cpp
++++ b/src/audio/IAudioAPI.cpp
+@@ -125,7 +125,10 @@ AudioAPIPtr IAudioAPI::CreateDeviceFromConfig(AudioType type, sint32 rate, sint3
+ 			device_description = *it;
+ 	}
+ 	if (!device_description)
++	{
++		cemuLog_log(LogType::Force, "audio: api {} available {} selected device '{}' not among {} devices", (int)audio_api, IAudioAPI::IsAudioAPIAvailable(audio_api), boost::nowide::narrow(selectedDevice), IAudioAPI::IsAudioAPIAvailable(audio_api) ? IAudioAPI::GetDevices(audio_api).size() : 0);
+ 		throw std::runtime_error("failed to find selected device while trying to create audio device");
++	}
+ 
+ 	audioAPIDev = CreateDevice(audio_api, device_description, rate, channels, samples_per_block, bits_per_sample);
+ 	audioAPIDev->SetVolume(GetVolumeFromType(type));
+diff --git a/src/gui/wxgui/input/HotkeySettings.cpp b/src/gui/wxgui/input/HotkeySettings.cpp
+index d84ffa1b..63889f1d 100644
+--- a/src/gui/wxgui/input/HotkeySettings.cpp
++++ b/src/gui/wxgui/input/HotkeySettings.cpp
+@@ -178,8 +178,38 @@ HotkeySettings::~HotkeySettings()
+ 	}
+ }
+ 
++// Local addition for automated testing: with CEMU_AUTOSHOT=<seconds> set, save the TV
++// image every <seconds> to $CEMU_AUTOSHOT_DIR/shot_NNN.png (default: screenshots folder).
++static void StartAutoScreenshots()
++{
++	const char* interval = getenv("CEMU_AUTOSHOT");
++	if (!interval || atof(interval) <= 0.0)
++		return;
++	const double seconds = atof(interval);
++	std::thread([seconds]() {
++		for (;;)
++		{
++			std::this_thread::sleep_for(std::chrono::milliseconds((sint64)(seconds * 1000.0)));
++			if (!g_renderer)
++				continue;
++			g_renderer->RequestScreenshot([](std::vector<uint8> data, int width, int height, bool mainWindow) -> std::optional<std::string> {
++				static std::atomic<int> s_counter{0};
++				if (!mainWindow)
++					return std::nullopt;
++				const char* dir = getenv("CEMU_AUTOSHOT_DIR");
++				fs::path path = dir ? fs::path(dir) : ActiveSettings::GetUserDataPath("screenshots");
++				path /= fmt::format("shot_{:03}.png", s_counter++);
++				wxImage image(width, height, data.data(), true);
++				SaveScreenshotToFile(path, image);
++				return std::nullopt;
++			});
++		}
++	}).detach();
++}
++
+ void HotkeySettings::Init(MainWindow* mainWindowFrame)
+ {
++	StartAutoScreenshots();
+ 	s_cfgHotkeyToFuncMap.insert({
+ 		{&s_cfgHotkeys.toggleFullscreen, [](void) {
+ 			 s_mainWindow->SetFullScreen(!s_mainWindow->IsFullScreen());

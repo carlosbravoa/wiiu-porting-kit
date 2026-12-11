@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""PC side of the wiiukit remote: drive a kit game running on a Wii U (or in Cemu,
+or on the desktop) over the network. The game must have the remote switched on:
+an empty file sd:/wiiu/wiiukit-remote on the console's SD card.
+
+  remote.py [--host IP] COMMAND...
+
+  find                     listen for a console announcing itself (UDP 4407), save its IP
+  ping
+  shot [FILE] [MAXW]       save the TV picture as PNG (default shots/remote-<time>.png, 960 wide)
+  press BUTTON [MS]        a b x y plus minus l r up down left right ls rs
+  button BUTTON down|up
+  axis AXIS VALUE          lx ly rx ry zl zr, VALUE -1..1 (0 releases)
+  key NAME down|up|press [MS]   SDL key names: Return Escape Left Space A ...
+  touch X Y [MS]           tap at window pixel X,Y
+  wait MS                  pause between commands
+  log                      print the game's log lines since the last `log`
+  quit                     ask the game to exit
+Several commands may be joined with ';' in one call:
+  remote.py "press a; wait 500; shot title.png"
+The host comes from --host, $WIIU_HOST, or the file .wiiu-host next to the kit (written by `find`).
+"""
+import os, socket, sys, time
+
+KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HOST_FILE = os.path.join(KIT, '.wiiu-host')
+PORT, ANNOUNCE_PORT = 4406, 4407
+
+
+def find(timeout=8.0):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(('', ANNOUNCE_PORT))
+    s.settimeout(timeout)
+    try:
+        data, (ip, _) = s.recvfrom(256)
+    except socket.timeout:
+        sys.exit('no console announced itself within %.0f s (is the game running with the remote on?)' % timeout)
+    open(HOST_FILE, 'w').write(ip + '\n')
+    print(f'{ip}  {data.decode(errors="replace")}')
+    return ip
+
+
+class Conn:
+    def __init__(self, host):
+        try:
+            self.s = socket.create_connection((host, PORT), timeout=10)
+        except OSError as e:
+            sys.exit(f'cannot reach {host}:{PORT} ({e.strerror or e}): is the game running, with the remote '
+                     'switched on (sd:/wiiu/wiiukit-remote), and on this network?')
+        self.f = self.s.makefile('rb')
+
+    def cmd(self, line):
+        self.s.sendall((line + '\n').encode())
+        head = self.f.readline().decode(errors='replace').strip()
+        if not head:
+            sys.exit('connection closed')
+        word, _, rest = head.partition(' ')
+        if word in ('png', 'log'):
+            n = int(rest)
+            data = self.f.read(n)
+            return word, data
+        if word == 'err':
+            print('error:', rest, file=sys.stderr)
+        return word, rest
+
+
+def run(host, commands):
+    c = None
+    for raw in commands:
+        parts = raw.split()
+        if not parts:
+            continue
+        name, args = parts[0], parts[1:]
+        if name == 'wait':
+            time.sleep(int(args[0]) / 1000.0)
+            continue
+        if c is None:
+            c = Conn(host)
+        if name == 'shot':
+            path = args[0] if args and not args[0].isdigit() else None
+            maxw = next((a for a in args if a.isdigit()), '960')
+            word, data = c.cmd(f'shot {maxw}')
+            if word != 'png':
+                continue
+            if not path:
+                os.makedirs(os.path.join(KIT, 'shots'), exist_ok=True)
+                path = os.path.join(KIT, 'shots', time.strftime('remote-%Y%m%d-%H%M%S.png'))
+            open(path, 'wb').write(data)
+            print(path)
+        elif name == 'log':
+            word, data = c.cmd('log')
+            sys.stdout.write(data.decode(errors='replace'))
+        else:
+            word, rest = c.cmd(raw.strip())
+            if word == 'ok' and rest:
+                print(rest)
+
+
+def main():
+    argv = sys.argv[1:]
+    host = os.environ.get('WIIU_HOST')
+    if len(argv) >= 2 and argv[0] == '--host':
+        host, argv = argv[1], argv[2:]
+    if not argv or argv[0] in ('-h', '--help', 'help'):
+        print(__doc__)
+        return
+    if argv[0] == 'find':
+        find()
+        return
+    if not host and os.path.exists(HOST_FILE):
+        host = open(HOST_FILE).read().strip()
+    if not host:
+        host = find()
+    run(host, ' '.join(argv).split(';'))
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.13)
+project(gltex CXX C)
+include(${CMAKE_CURRENT_SOURCE_DIR}/../../kit/wiiukit.cmake)
+add_executable(gltex main.cpp)
+wiiukit_setup(gltex NAME "wkgl textures" AUTHOR "wiiukit")
+wiiukit_use_gl(gltex)
+wiiukit_gl_shaders(gltex SOURCES main.cpp PAIRS VS_RECT:FS_COL VS_RECT:FS_TEX VS_RECT:FS_SHADOW)
