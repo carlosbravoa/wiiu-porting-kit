@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.13)
-project(descent C ASM)
+project(descent C CXX ASM)
 
 # Wii U port of Descent, from the Wii port (github.com/niuus/Descent-Wii, by
 # tueidj) in its fork ../../../descent-wiiu (branch wiiu). The fork's wiiu/
@@ -15,7 +15,6 @@ file(GLOB GAME_SOURCES
     ${GAME_DIR}/source/2d/*.c ${GAME_DIR}/source/2d/*.S
     ${GAME_DIR}/source/3d/*.c
     ${GAME_DIR}/source/bios/*.c
-    ${GAME_DIR}/source/bios/timidity/*.c
     ${GAME_DIR}/source/main/*.c
     ${GAME_DIR}/source/texmap/*.c ${GAME_DIR}/source/texmap/*.S
     ${GAME_DIR}/source/vecmat/*.c ${GAME_DIR}/source/vecmat/*.S
@@ -27,9 +26,25 @@ list(FILTER GAME_SOURCES EXCLUDE REGEX "/(util/wiiwin|util/wiiinit|util/error|ut
 
 add_executable(descent ${GAME_SOURCES})
 target_include_directories(descent PRIVATE
-    ${GAME_DIR}/wiiu/include ${GAME_DIR}/wiiu ${GAME_DIR}/include ${GAME_DIR}/source/bios/timidity)
+    ${GAME_DIR}/wiiu/include ${GAME_DIR}/wiiu ${GAME_DIR}/include)
 target_compile_options(descent PRIVATE $<$<COMPILE_LANGUAGE:C>:-std=gnu99 -O2 -fcommon -Wno-implicit-function-declaration -Wno-int-conversion -Wno-incompatible-pointer-types -Wno-implicit-int -Wno-return-mismatch -Wno-old-style-definition>)
-target_link_libraries(descent PRIVATE z)
+# music: libADLMIDI (the fork's submodule wiiu/libADLMIDI), its software OPL3
+# with Descent's own FM banks; replaces the Wii port's timidity
+set(libADLMIDI_STATIC ON CACHE BOOL "" FORCE)
+set(libADLMIDI_SHARED OFF CACHE BOOL "" FORCE)
+set(WITH_EMBEDDED_BANKS ON CACHE BOOL "" FORCE)
+set(WITH_MIDI_SEQUENCER ON CACHE BOOL "" FORCE)
+set(WITH_XMI_SUPPORT OFF CACHE BOOL "" FORCE)
+set(WITH_HQ_RESAMPLER OFF CACHE BOOL "" FORCE)
+set(WITH_GENADLDATA OFF CACHE BOOL "" FORCE)
+foreach(emu NUKED OPAL JAVA ESFMU MAME YMFM NUKED_OPL2_LLE NUKED_OPL3_LLE)
+    set(USE_${emu}_EMULATOR OFF CACHE BOOL "" FORCE)
+endforeach()
+set(USE_DOSBOX_EMULATOR ON CACHE BOOL "" FORCE)
+set(USE_HW_SERIAL OFF CACHE BOOL "" FORCE)
+add_subdirectory(${GAME_DIR}/wiiu/libADLMIDI ${CMAKE_BINARY_DIR}/libADLMIDI EXCLUDE_FROM_ALL)
+target_link_libraries(descent PRIVATE ADLMIDI_static z)
+set_target_properties(descent PROPERTIES LINKER_LANGUAGE CXX)
 
 if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/data/descent.hog)
     message(WARNING "Descent data missing: put descent.hog and descent.pig (v1.4a/1.5) in ${CMAKE_CURRENT_SOURCE_DIR}/data/")
