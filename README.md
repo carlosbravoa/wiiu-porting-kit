@@ -50,7 +50,10 @@ Build output:
 4. Keyboard-only game: call `wk_pad_as_keyboard(NULL, 0, 1)` after `SDL_Init`;
    buttons arrive as key events (default map in `kit/wiiukit.h`).
 5. Handle `SDL_QUIT` and return from `main` (the HOME button needs it).
-6. Game with its own gamepad code that opens controller 0 only: call
+6. The Homebrew Launcher entry image: `kit/hbl_icon.py ART.png "Name" hbl-icon.png --sub "small line"`
+   makes the 256x96 picture from square art; pass it as `HBL_ICON hbl-icon.png`
+   (copied into the app's folder as `icon.png`).
+7. Game with its own gamepad code that opens controller 0 only: call
    `wk_pads_any()` and force-include `kit/wiiukit_pads.h`, or a Pro Controller
    is ignored (index 0 is always the GamePad).
 
