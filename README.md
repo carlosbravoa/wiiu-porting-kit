@@ -49,7 +49,12 @@ Build output:
    with `wk_save_path("file")`.
 4. Keyboard-only game: call `wk_pad_as_keyboard(NULL, 0, 1)` after `SDL_Init`;
    buttons arrive as key events (default map in `kit/wiiukit.h`).
-5. Handle `SDL_QUIT` and return from `main` (the HOME button needs it).
+5. Handle `SDL_QUIT` and return from `main` (the HOME button needs it). Under the
+   Homebrew Launcher, HOME and quitting take the user straight back to the launcher,
+   like other homebrew; the kit does this by itself (it wraps `ProcUIInitEx` to switch
+   the HOME menu off and relaunches the title, the way wut's `WHBProc` does, because
+   SDL alone would call `SYSLaunchMenu` and land on the Wii U menu). Elsewhere
+   (Aroma, Cemu) the normal HOME menu stays.
 6. The Homebrew Launcher entry image: `kit/hbl_icon.py ART.png "Name" hbl-icon.png --sub "small line"`
    makes the 256x96 picture from square art; pass it as `HBL_ICON hbl-icon.png`
    (copied into the app's folder as `icon.png`).

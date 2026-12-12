@@ -24,6 +24,10 @@
 #include <whb/log.h>
 #include <whb/log_cafe.h>
 #include <whb/log_udp.h>
+#include <coreinit/systeminfo.h>
+#include <coreinit/title.h>
+#include <proc_ui/procui.h>
+#include <sysapp/launch.h>
 #define WK_SD_ROOT "fs:/vol/external01"
 #define WK_BUNDLE_CONTENT "/vol/content"
 #endif
@@ -123,6 +127,61 @@ static int SDLCALL lifecycle_watch(void *ud, SDL_Event *e) {
 }
 #endif
 
+#ifdef __WIIU__
+/* Back to the Homebrew Launcher instead of the Wii U menu.
+ *
+ * The launcher runs its apps inside the Mii Maker title (or under its own id when
+ * installed as a channel). An app comes straight back to it by relaunching the current
+ * title; SDL's way out, SYSLaunchMenu, lands on the Wii U menu and the user has to open
+ * the launcher again. Same scheme as wut's WHBProc: with the HOME menu switched off,
+ * HOME arrives as a "denied" ProcUI callback and we relaunch; a game that quits by itself
+ * relaunches before SDL_Quit so SDL never asks for the menu. ProcUIInitEx is wrapped at
+ * link time (wiiukit.cmake) because the HOME menu must be switched off before it runs
+ * and SDL_Init is what calls it. Elsewhere (Aroma, Cemu) nothing changes. */
+static int from_hbl, relaunched;
+static int hbl_title(uint64_t id) {
+    return id == 0x0005000013374842ull    /* Homebrew Launcher channel */
+        || id == 0x000500101004A000ull    /* Mii Maker JPN */
+        || id == 0x000500101004A100ull    /* Mii Maker USA */
+        || id == 0x000500101004A200ull;   /* Mii Maker EUR */
+}
+static void relaunch_hbl(const char *why) {
+    if (relaunched) return;
+    relaunched = 1;
+    start_exit_trace();
+    wk_log("wiiukit: back to the Homebrew Launcher (%s)", why);
+    SYSRelaunchTitle(0, NULL);
+}
+static uint32_t home_denied(void *ctx) {
+    (void)ctx;
+    relaunch_hbl("HOME");
+    return 0;
+}
+void __real_ProcUIInitEx(ProcUISaveCallbackEx saveCallback, void *arg);
+void __wrap_ProcUIInitEx(ProcUISaveCallbackEx saveCallback, void *arg) {
+    from_hbl = hbl_title(OSGetTitleID());
+    if (from_hbl) OSEnableHomeButtonMenu(FALSE); /* before ProcUIInitEx (wut's proc.c) */
+    __real_ProcUIInitEx(saveCallback, arg);
+    if (from_hbl) ProcUIRegisterCallback(PROCUI_CALLBACK_HOME_BUTTON_DENIED, home_denied, NULL, 100);
+}
+/* A game quitting on its own: ask for the launcher, then pump SDL until it has seen the
+ * console's answer (SDL marks ProcUI "exiting" only from its own event pump, and
+ * without that mark SDL_Quit would call SYSLaunchMenu). */
+static void quit_to_hbl(void) {
+    if (!from_hbl || relaunched || !SDL_WasInit(SDL_INIT_VIDEO)) return;
+    relaunch_hbl("quit");
+    Uint32 t0 = SDL_GetTicks();
+    int seen = 0;
+    while (!seen && SDL_GetTicks() - t0 < 3000) {
+        SDL_Event e;
+        while (SDL_PollEvent(&e))
+            if (e.type == SDL_QUIT) seen = 1;
+        if (!seen) SDL_Delay(1);
+    }
+    wk_log(seen ? "wiiukit: the console is closing us" : "wiiukit: no answer from ProcUI in 3 s");
+}
+#endif
+
 void wk_SDL_CloseAudioDevice(SDL_AudioDeviceID dev) {
     wk_log("wiiukit: closing audio device %u", (unsigned)dev);
     SDL_CloseAudioDevice(dev);
@@ -141,6 +200,9 @@ void wk_SDL_Quit(void) {
     /* The remote's thread first: SDL_Quit with it still running, then exit(), hung
      * OpenTyrian on the console (it quits with SDL_Quit(); exit(code)). */
     wk_remote_stop();
+#ifdef __WIIU__
+    quit_to_hbl();
+#endif
     SDL_Quit();
 #ifdef __WIIU__
     WHBLogPrint("wiiukit: SDL_Quit done");
@@ -188,6 +250,13 @@ void wk_init(const char *app_name) {
     }
 #endif
     wk_log("wiiukit: app=%s data=%s save=%s", app, data_root, save_root);
+#ifdef __WIIU__
+    {
+        uint64_t id = OSGetTitleID();
+        wk_log("wiiukit: title %08x-%08x%s", (unsigned)(id >> 32), (unsigned)id,
+               hbl_title(id) ? " (Homebrew Launcher: HOME and quit go back to it)" : "");
+    }
+#endif
     /* Games that end with exit() (OpenTyrian on quit and on HOME) never return to the
      * port's main: shut down from here, so the console is still handed back. */
     atexit(wk_shutdown);

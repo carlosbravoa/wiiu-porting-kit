@@ -36,6 +36,9 @@ function(wiiukit_setup target)
     if(WIIU)
         # the GamePad's screen: wiiukit_drc.c stands between SDL and the scan buffer copy
         target_link_options(${target} PRIVATE "LINKER:--wrap=GX2CopyColorBufferToScanBuffer")
+        # back to the Homebrew Launcher on HOME and on quit: wiiukit.c switches the HOME menu
+        # off before ProcUI starts (SDL_Init starts it)
+        target_link_options(${target} PRIVATE "LINKER:--wrap=ProcUIInitEx")
     endif()
     target_include_directories(${target} PRIVATE ${WIIUKIT_DIR})
     # remote screenshots in SDL_Renderer games (see wiiukit_remote.c)
