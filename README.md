@@ -124,6 +124,27 @@ the game's folder so the build VM can read it.
   the Tyrian 2000 freeware data unzipped into `ports/opentyrian/data/` (not
   committed): camanis.net/tyrian/tyrian2000.zip. A fire, X/Y rear weapon mode,
   L/R sidekicks, B or Plus menu, Minus pause.
+- `ports/descent` — Descent, from the Wii port in the fork `../descent-wiiu`
+  (branch `wiiu`, upstream niuus/Descent-Wii). The fork's `wiiu/` puts libogc on
+  SDL2; the game's software renderer and PowerPC assembly build unchanged.
+  - Data: registered v1.4a/1.5 `descent.hog` and `descent.pig` in
+    `ports/descent/data/` (not committed). From a v1.0 copy, run the DESC14A
+    patch in DOSBox-X (`dosbox-x -defaultconf`, `patch.exe` on a copy of the
+    game folder). At run time the data is also found in `sd:/wiiu/apps/descent/`,
+    for a release without data.
+  - Saves: pilots, saved games and `descent.cfg` go to `sd:/wiiu/apps/descent/save/`.
+  - Music: the game's HMP/HMQ songs on libADLMIDI (submodule `wiiu/libADLMIDI`,
+    software OPL3), with the bank `descent.sng` gives each song, as in
+    github.com/carlosbravoa/descent-hmp-player. 13% of a core on the console.
+    Options > Music Player plays any song.
+  - Controls: the GamePad only, using the Classic Controller's button numbers
+    (ZL/ZR 6/7, stick clicks L3/R3). `+` is the menu. Default layout is twin
+    stick: left stick throttle and slide, right stick turn and pitch, ZR/R
+    fire, L/ZL slide up/down, d-pad flare/bomb/bank, X/Y cycle weapons,
+    B rear view, `−` automap.
+  - Licence: Parallax's source licence is non-commercial only. Publish the
+    engine without data. Before any release, rewrite the HMP converter
+    (derived from GPL code) and replace the launcher image (box art).
 - `ports/race` — Low Poly Race (`../low-poly-race`). Draws correctly on a real
   Wii U but runs at ~2 fps there; in Cemu its 3D world is drawn wrong (a Cemu
   fault, see the skill).
