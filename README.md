@@ -65,6 +65,20 @@ adds it), every kit game can be driven from a PC on the same network:
 
 `./wiiu remote help` lists the commands. Delete the file to turn it off.
 
+### Installing over the network
+
+`installer/` is the **SD Installer** app. It keeps the remote on (no file needed on
+the card), shows the console's address and each file as it arrives, then "Done".
+Start it from the Homebrew Launcher, then:
+
+    ./wiiu build ports/opentyrian
+    ./wiiu install ports/opentyrian 192.168.0.4
+
+`install` sends the built `sdcard/wiiu/apps/*` tree, only files changed since the
+last install to that address. Any running kit game with the remote on accepts it
+as well. First time on a card:
+`./wiiu send installer/build-wiiu/installer.rpx IP`, then `./wiiu install installer IP`.
+
 ## Platform notes
 
 - No OpenGL. Use `SDL_Renderer`; raw GL code needs a GX2 rewrite.
@@ -100,8 +114,13 @@ the game's folder so the build VM can read it.
 
 - `ports/quabricks` — Quabricks (`../sdl2-tetris`). D-pad move/soft drop,
   Up or R hard drop, A/B rotate, X/Y/L hold, Plus = Enter, Minus = Esc.
-- `ports/city-taxi` — Pastel Taxi (`../low-poly-city-taxi`), OpenGL ES via
-  wkgl. Uses the game's own gamepad support.
+- `ports/city-taxi` — Pastel Taxi, from the Wii U fork `../low-poly-city-taxi-wiiu`
+  (branch `wiiu`), OpenGL ES via wkgl. Uses the game's own gamepad support. About
+  33 fps at 720p with 2x MSAA.
+- `ports/opentyrian` — OpenTyrian2000 (`../opentyrian2000`), unmodified. Needs
+  the Tyrian 2000 freeware data unzipped into `ports/opentyrian/data/` (not
+  committed): camanis.net/tyrian/tyrian2000.zip. A fire, X/Y rear weapon mode,
+  L/R sidekicks, B or Plus menu, Minus pause.
 - `ports/race` — Low Poly Race (`../low-poly-race`). Draws correctly on a real
   Wii U but runs at ~2 fps there; in Cemu its 3D world is drawn wrong (a Cemu
   fault, see the skill).
