@@ -30,4 +30,5 @@ endif()
 
 wiiukit_setup(opentyrian
     NAME "OpenTyrian2000" AUTHOR "OpenTyrian team, Wii U port by cbravo" VERSION "1.0"
-    CONTENT ${CMAKE_CURRENT_SOURCE_DIR}/data/tyrian2000)
+    CONTENT ${CMAKE_CURRENT_SOURCE_DIR}/data/tyrian2000
+    HBL_ICON ${CMAKE_CURRENT_SOURCE_DIR}/hbl-icon.png)

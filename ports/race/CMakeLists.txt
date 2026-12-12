@@ -67,7 +67,8 @@ endif()
 wiiukit_setup(race
     NAME "Low Poly Race" APP low-poly-race AUTHOR "cbravo" VERSION "${GAME_VERSION}"
     SDL_LIBS ttf
-    CONTENT ${GAME_DIR}/assets CONTENT_DEST assets)
+    CONTENT ${GAME_DIR}/assets CONTENT_DEST assets
+    HBL_ICON ${CMAKE_CURRENT_SOURCE_DIR}/hbl-icon.png)
 target_link_libraries(race PRIVATE z)
 wiiukit_use_gl(race)
 wiiukit_gl_shaders(race SOURCES ${GAME_DIR}/src/render/render.cpp ${GAME_DIR}/src/render/ui.cpp)

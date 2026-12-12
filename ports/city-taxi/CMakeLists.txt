@@ -36,6 +36,7 @@ endif()
 wiiukit_setup(taxi
     NAME "Pastel Taxi" APP pastel-taxi AUTHOR "cbravo" VERSION "1.0"
     SDL_LIBS ttf
-    CONTENT ${GAME_DIR}/assets CONTENT_DEST assets)
+    CONTENT ${GAME_DIR}/assets CONTENT_DEST assets
+    HBL_ICON ${CMAKE_CURRENT_SOURCE_DIR}/hbl-icon.png)
 wiiukit_use_gl(taxi)
 wiiukit_gl_shaders(taxi SOURCES ${GAME_DIR}/src/render.cpp ${GAME_DIR}/src/ui.cpp)

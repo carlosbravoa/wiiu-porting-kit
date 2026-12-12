@@ -17,4 +17,5 @@ target_compile_options(installer PRIVATE -std=gnu99 -O2)
 wiiukit_setup(installer
     NAME "SD Installer" AUTHOR "cbravo" VERSION "1.0"
     SDL_LIBS ttf
-    CONTENT ${CMAKE_CURRENT_SOURCE_DIR}/content)
+    CONTENT ${CMAKE_CURRENT_SOURCE_DIR}/content
+    HBL_ICON ${CMAKE_CURRENT_SOURCE_DIR}/hbl-icon.png)

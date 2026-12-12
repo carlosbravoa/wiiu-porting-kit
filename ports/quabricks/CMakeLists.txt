@@ -32,4 +32,5 @@ endif()
 wiiukit_setup(quabricks
     NAME "Quabricks" AUTHOR "cbravo" VERSION "1.0"
     SDL_LIBS ttf mixer
-    CONTENT ${GAME_DIR}/data)
+    CONTENT ${GAME_DIR}/data
+    HBL_ICON ${CMAKE_CURRENT_SOURCE_DIR}/hbl-icon.png)

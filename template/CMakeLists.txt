@@ -7,4 +7,5 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/../kit/wiiukit.cmake)
 add_executable(hello main.c)
 wiiukit_setup(hello
     NAME "Hello Wii U" AUTHOR "me" VERSION "0.1"
-    CONTENT ${CMAKE_CURRENT_SOURCE_DIR}/content)
+    CONTENT ${CMAKE_CURRENT_SOURCE_DIR}/content
+    HBL_ICON ${CMAKE_CURRENT_SOURCE_DIR}/hbl-icon.png)
