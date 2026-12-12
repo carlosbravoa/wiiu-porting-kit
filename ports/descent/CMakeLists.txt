@@ -53,5 +53,5 @@ endif()
 wiiukit_setup(descent
     NAME "Descent" AUTHOR "Parallax; Wii port by tueidj; Wii U port by cbravo" VERSION "1.0"
     CONTENT ${CMAKE_CURRENT_SOURCE_DIR}/data
-    # the energy orb from the Epic Games Store art, made with kit/hbl_icon.py
+    # the energy orb from the original box art, made with kit/hbl_icon.py
     HBL_ICON ${CMAKE_CURRENT_SOURCE_DIR}/hbl-icon.png)
