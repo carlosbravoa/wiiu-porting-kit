@@ -83,8 +83,12 @@ class Conn:
 
 def put(c, local, path):
     data = open(local, 'rb').read()
+    # the console writes to the SD card at about 0.8 MB/s and stalls while it does:
+    # allow 30 s plus 2 s a megabyte (a 56 MB file failed at the 10 s default)
+    c.s.settimeout(30 + 2 * len(data) / (1024 * 1024))
     c.s.sendall(f'put {path} {len(data)}\n'.encode() + data)
     head = c.f.readline().decode(errors='replace').strip()
+    c.s.settimeout(10)
     if not head.startswith('ok'):
         sys.exit(f'put {path}: {head}')
 
