@@ -55,6 +55,18 @@ static void on_log(const char *line) {
     SDL_UnlockMutex(lock);
 }
 
+/* A frame's text textures live until the frame after it is shown: the Wii U
+ * draws later than SDL_RenderCopy returns, and a texture freed at once had its
+ * memory reused by the next line's (rows showed the wrong file names). */
+static SDL_Texture *frame_tex[2][64];
+static int frame_n[2], cur;
+
+static void free_frame_textures(void) {   /* after a present: free the frame before it */
+    cur ^= 1;
+    for (int i = 0; i < frame_n[cur]; i++) SDL_DestroyTexture(frame_tex[cur][i]);
+    frame_n[cur] = 0;
+}
+
 static void text(SDL_Renderer *ren, TTF_Font *font, const char *s, int x, int y, SDL_Color c) {
     if (!font || !s[0]) return;
     SDL_Surface *surf = TTF_RenderUTF8_Blended(font, s, c);
@@ -62,7 +74,10 @@ static void text(SDL_Renderer *ren, TTF_Font *font, const char *s, int x, int y,
     SDL_Texture *t = SDL_CreateTextureFromSurface(ren, surf);
     SDL_Rect r = { x, y, surf->w, surf->h };
     SDL_FreeSurface(surf);
-    if (t) { SDL_RenderCopy(ren, t, NULL, &r); SDL_DestroyTexture(t); }
+    if (!t) return;
+    SDL_RenderCopy(ren, t, NULL, &r);
+    if (frame_n[cur] < 64) frame_tex[cur][frame_n[cur]++] = t;
+    else SDL_DestroyTexture(t);
 }
 
 static void address(char *out, size_t n) {
@@ -118,20 +133,29 @@ int main(int argc, char **argv) {
         snprintf(status, sizeof status, "Ready at %s  -  %d file(s) received", ip, files_in);
         text(ren, small, status, 80, 135, green);
         text(ren, small, hint, 80, 175, grey);
-        for (int i = 0; i < line_count; i++) text(ren, small, lines[i], 80, 240 + i * 28, white);
+        /* the list scrolls inside 240..LIST_END: the newest lines, and the file coming in */
+        const int LIST_END = H - 190, ROW = 28;
+        int room = (LIST_END - 240) / ROW - (receiving[0] ? 1 : 0);
+        int first = line_count > room ? line_count - room : 0;
+        int y = 240;
+        for (int i = first; i < line_count; i++, y += ROW) text(ren, small, lines[i], 80, y, white);
         if (receiving[0]) {
             char r[200];
             snprintf(r, sizeof r, "Now: %s", receiving);
-            text(ren, small, r, 80, 240 + line_count * 28, green);
+            text(ren, small, r, 80, y, green);
         }
         if (!line_count && !receiving[0]) text(ren, small, "Waiting for files...", 80, 240, grey);
-        if (done[0]) {
-            text(ren, mid, done, 80, H - 150, green);
-            text(ren, small, "You can exit now (B), or install something else.", 80, H - 95, white);
+        if (done[0]) {   /* a banner of its own below the list */
+            SDL_Rect band = { 60, H - 170, W - 120, 96 };
+            SDL_SetRenderDrawColor(ren, 30, 90, 50, 255);
+            SDL_RenderFillRect(ren, &band);
+            text(ren, mid, done, 80, H - 160, white);
+            text(ren, small, "You can exit now (B), or install something else.", 80, H - 115, (SDL_Color){ 200, 240, 205, 255 });
         }
         SDL_UnlockMutex(lock);
-        text(ren, small, "B or HOME: exit", 80, H - 60, grey);
+        text(ren, small, "B or HOME: exit", 80, H - 52, grey);
         SDL_RenderPresent(ren);
+        free_frame_textures();
     }
 
     if (big) TTF_CloseFont(big);
