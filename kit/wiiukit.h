@@ -107,6 +107,22 @@ Sint16 wk_remote_axis(SDL_GameControllerAxis a);
 /* A named switch set from the PC with `remote set NAME VALUE` (0 until set). Lets kit
  * code and games offer measuring and debugging modes without a rebuild. */
 int wk_remote_knob(const char *name);
+
+/* ---- the GamePad's screen and touchscreen (wiiukit_drc.c) ----
+ * Normally the GamePad mirrors the TV. A game can show its own picture there instead:
+ * wk_drc_begin gives a buffer of w x h pixels (pitch in pixels, format WK_DRC_RGBA), the
+ * copy to the GamePad scales it to 854x480; wk_drc_end shows it from the next frame on;
+ * wk_drc_mirror goes back to the TV picture. Fails on the desktop (no second screen). */
+#define WK_DRC_RGBA(r, g, b) (((uint32_t)(r) << 24) | ((uint32_t)(g) << 16) | ((uint32_t)(b) << 8) | 0xffu)
+int wk_drc_begin(int w, int h, uint32_t **pixels, int *pitch);
+void wk_drc_end(void);
+void wk_drc_mirror(void);
+int wk_drc_showing_own(void);
+/* The touchscreen, from SDL's finger events: each new touch once (x, y in 0..1 of the
+ * GamePad screen), and the finger's position while it stays down. */
+int wk_touch_pressed(float *x, float *y);
+int wk_touch_held(float *x, float *y);
+void wk_drc_init(void);
 void wk_SDL_RenderPresent(SDL_Renderer *r);
 void wk_SDL_CloseAudioDevice(SDL_AudioDeviceID dev);
 void wk_SDL_CloseAudio(void);

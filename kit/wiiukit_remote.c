@@ -458,6 +458,17 @@ static void handle(int fd, char *line) {
     } else if (!strcmp(cmd, "touch")) {
         push_tap(atoi(a), atoi(b), c[0] ? atoi(c) : 80);
         sendf(fd, "ok\n");
+    } else if (!strcmp(cmd, "finger")) {   /* a touch on the GamePad screen, 854x480 pixels */
+        SDL_Event e;
+        SDL_zero(e);
+        e.type = SDL_FINGERDOWN;
+        e.tfinger.touchId = 1; e.tfinger.fingerId = 1; e.tfinger.pressure = 1.0f;
+        e.tfinger.x = (float)atoi(a) / 854.0f; e.tfinger.y = (float)atoi(b) / 480.0f;
+        SDL_PushEvent(&e);
+        SDL_Delay((Uint32)(c[0] ? atoi(c) : 80));
+        e.type = SDL_FINGERUP;
+        SDL_PushEvent(&e);
+        sendf(fd, "ok\n");
     } else if (!strcmp(cmd, "log")) {
         SDL_LockMutex(log_lock);
         int n = log_count, start = (log_head - log_count + LOG_LINES) % LOG_LINES;

@@ -1,3 +1,35 @@
+diff --git a/src/Cafe/HW/Latte/Core/LatteRenderTarget.cpp b/src/Cafe/HW/Latte/Core/LatteRenderTarget.cpp
+index 1bdbc4bb..dd0f01e1 100644
+--- a/src/Cafe/HW/Latte/Core/LatteRenderTarget.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteRenderTarget.cpp
+@@ -977,6 +977,10 @@ void LatteRenderTarget_itHLECopyColorBufferToScanBuffer(MPTR colorBufferPtr, uin
+ {
+ 	cemu_assert_debug(colorBufferSliceIndex == 0); // todo - support for non-zero slice
+ 	LatteTextureView* texView = LatteTC_GetTextureSliceViewOrTryCreate(colorBufferPtr, MPTR_NULL, (Latte::E_GX2SURFFMT)colorBufferFormat, colorBufferTilemode, colorBufferWidth, colorBufferHeight, 1, colorBufferPitch, colorBufferSwizzle, 0, 0, true);
++	// Local addition for automated testing: a scan buffer the CPU wrote (a game's own GamePad
++	// picture) is not in the texture cache; create it from memory, as the hardware reads it.
++	if (!texView && getenv("CEMU_AUTOSHOT_DRC"))
++		texView = LatteTexture_CreateMapping(colorBufferPtr, MPTR_NULL, colorBufferWidth, colorBufferHeight, 1, colorBufferPitch, colorBufferTilemode, colorBufferSwizzle, 0, 1, 0, 1, (Latte::E_GX2SURFFMT)colorBufferFormat, Latte::E_DIM::DIM_2D, Latte::E_DIM::DIM_2D, false, true);
+ 	if (!texView)
+ 	{
+ 		return;
+@@ -1002,11 +1006,15 @@ void LatteRenderTarget_itHLECopyColorBufferToScanBuffer(MPTR colorBufferPtr, uin
+ 
+ 	bool& isDRCPrimary = LatteGPUState.isDRCPrimary;
+ 
++	// Local addition for automated testing: with CEMU_AUTOSHOT_DRC set, the main window
++	// shows the GamePad's picture (Ctrl+Tab still switches).
++	static const bool forcedDRC = getenv("CEMU_AUTOSHOT_DRC") != nullptr;
++
+ 	if(togglePressed && !togglePressedLast)
+ 		isDRCPrimary = !isDRCPrimary;
+ 	togglePressedLast = togglePressed;
+ 
+-	bool showDRC = swkbd_hasKeyboardInputHook() == false && (isDRCPrimary ^ altScreenRequested);
++	bool showDRC = swkbd_hasKeyboardInputHook() == false && (isDRCPrimary ^ altScreenRequested ^ forcedDRC);
+ 
+ 	if ((renderTarget & RENDER_TARGET_DRC) && g_renderer->IsPadWindowActive())
+ 		LatteRenderTarget_copyToBackbuffer(texView, true);
 diff --git a/src/audio/CubebAPI.cpp b/src/audio/CubebAPI.cpp
 index f6d5d516..deabd4f4 100644
 --- a/src/audio/CubebAPI.cpp

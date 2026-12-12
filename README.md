@@ -82,6 +82,20 @@ last install to that address. Any running kit game with the remote on accepts it
 as well. First time on a card:
 `./wiiu send installer/build-wiiu/installer.rpx IP`, then `./wiiu install installer IP`.
 
+## The GamePad's screen
+
+By default the GamePad mirrors the TV. A game can show its own picture there
+(`wk_drc_begin` / `wk_drc_end` / `wk_drc_mirror` in `kit/wiiukit.h`): the kit stands
+between SDL and the copy to the GamePad's scan buffer (`-Wl,--wrap=GX2CopyColorBufferToScanBuffer`,
+set by `wiiukit.cmake`), so this works for SDL_Renderer and OpenGL games alike. The
+touchscreen comes as `wk_touch_pressed` / `wk_touch_held` (from SDL's finger events).
+Descent uses it for a live automap and a touch keyboard (`ports/descent`).
+
+Testing: `remote finger X Y` touches the GamePad screen. Cemu cannot show a
+CPU-written scan buffer on its own ("todo" in its scan-buffer copy); the kit's Cemu
+patch adds `CEMU_AUTOSHOT_DRC=1`, which makes Cemu's main window show the GamePad
+output and accept such buffers, so `CEMU_AUTOSHOT_DRC=1 ./wiiu shots ...` captures it.
+
 ## Platform notes
 
 - No OpenGL. Use `SDL_Renderer`; raw GL code needs a GX2 rewrite.
@@ -142,6 +156,9 @@ the game's folder so the build VM can read it.
     stick: left stick throttle and slide, right stick turn and pitch, ZR/R
     fire, L/ZL slide up/down, d-pad flare/bomb/bank, X/Y cycle weapons,
     B rear view, `−` automap.
+  - GamePad screen: a tap on the mirrored picture, or the left stick's click, shows
+    the automap live; the tabs at the top switch between TV, MAP and KEYS, a touch
+    keyboard for pilot names, saved-game names and cheats.
   - Renderer: the perspective texture mapper runs in floating point
     (`wiiu/tmap_float.c`); the original 16.16 one tears big floors at 640 wide.
     Live switches for testing: `remote set oldtmap 1`, `tblock N`, `cap N` (frame

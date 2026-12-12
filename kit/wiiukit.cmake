@@ -32,7 +32,11 @@ function(wiiukit_setup target)
         set(WK_VERSION "1.0")
     endif()
 
-    target_sources(${target} PRIVATE ${WIIUKIT_DIR}/wiiukit.c ${WIIUKIT_DIR}/wiiukit_remote.c)
+    target_sources(${target} PRIVATE ${WIIUKIT_DIR}/wiiukit.c ${WIIUKIT_DIR}/wiiukit_remote.c ${WIIUKIT_DIR}/wiiukit_drc.c)
+    if(WIIU)
+        # the GamePad's screen: wiiukit_drc.c stands between SDL and the scan buffer copy
+        target_link_options(${target} PRIVATE "LINKER:--wrap=GX2CopyColorBufferToScanBuffer")
+    endif()
     target_include_directories(${target} PRIVATE ${WIIUKIT_DIR})
     # remote screenshots in SDL_Renderer games (see wiiukit_remote.c)
     # C and C++ only: an assembly file cannot take a C header (Descent's PowerPC .S files)

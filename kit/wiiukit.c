@@ -150,6 +150,9 @@ void wk_SDL_Quit(void) {
 void wk_init(const char *app_name) {
     if (inited) return;
     inited = 1;
+#ifndef __WIIU__
+    wk_drc_init();
+#endif
     if (app_name && *app_name) snprintf(app, sizeof app, "%s", app_name);
 
 #ifdef __WIIU__
@@ -157,6 +160,7 @@ void wk_init(const char *app_name) {
     WHBLogUdpInit();
     SDL_LogSetOutputFunction(sdl_log_to_whb, NULL);
     SDL_AddEventWatch(lifecycle_watch, NULL);
+    wk_drc_init();
     if (dir_exists(WK_BUNDLE_CONTENT))
         snprintf(data_root, sizeof data_root, "%s", WK_BUNDLE_CONTENT);
     else

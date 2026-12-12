@@ -13,6 +13,7 @@ an empty file sd:/wiiu/wiiukit-remote on the console's SD card.
   axis AXIS VALUE          lx ly rx ry zl zr, VALUE -1..1 (0 releases)
   key NAME down|up|press [MS]   SDL key names: Return Escape Left Space A ...
   touch X Y [MS]           tap at window pixel X,Y
+  finger X Y [MS]          touch the GamePad screen at pixel X,Y (of 854x480)
   wait MS                  pause between commands
   log                      print the game's log lines since the last `log`
   set [NAME VALUE]         set a switch in the game (no args: list them). wkgl's:
