@@ -26,6 +26,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <dirent.h>
+#include <unistd.h>
 #include <zlib.h>
 
 #ifdef __WIIU__
@@ -314,19 +316,73 @@ static int make_dirs(char *path) {
     }
     return 0;
 }
+/* A remote PATH: relative to sd:/wiiu/, or to the card's root with the prefix
+ * "sd:/" (sd:/install/... for WUP Installer, sd:/otp.bin). Absolute paths, ".."
+ * and the roots themselves are refused, so nothing outside the SD card is
+ * reachable and the whole card cannot be deleted. */
+static int sd_path(const char *rel, char *out, size_t n) {
+#ifdef __WIIU__
+    const char *card = "fs:/vol/external01/";
+#else
+    const char *card = "wiiukit-put/sd/"; /* desktop: next to the game, for testing */
+#endif
+    const char *root = "wiiu/";
+    if (!strncmp(rel, "sd:/", 4)) { rel += 4; root = ""; }
+    if (!rel[0] || rel[0] == '/' || strstr(rel, "..") != NULL) return 0;
+    snprintf(out, n, "%s%s%s", card, root, rel);
+    return 1;
+}
+
+static void handle_get(int fd, const char *rel) {
+    char path[400];
+    if (!sd_path(rel, path, sizeof path)) { sendf(fd, "err path must be under sd:/wiiu/ or start with sd:/\n"); return; }
+    FILE *f = fopen(path, "rb");
+    if (!f) { sendf(fd, "err cannot read %s\n", path); return; }
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    sendf(fd, "ok %ld\n", size);
+    unsigned char chunk[4096];
+    size_t r;
+    while ((r = fread(chunk, 1, sizeof chunk, f)) > 0) send_all(fd, chunk, r);
+    fclose(f);
+    wk_log("get: %s (%ld KiB)", rel, (size + 1023) / 1024);
+}
+
+/* a file, or a folder and everything in it; returns the number of entries removed */
+static int remove_tree(const char *path) {
+    DIR *d = opendir(path);
+    if (!d) return remove(path) == 0;
+    int n = 0;
+    struct dirent *e;
+    char sub[512];
+    while ((e = readdir(d)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        snprintf(sub, sizeof sub, "%s/%s", path, e->d_name);
+        n += remove_tree(sub);
+    }
+    closedir(d);
+    return n + (rmdir(path) == 0);
+}
+
+static void handle_rm(int fd, const char *rel) {
+    char path[400];
+    if (!sd_path(rel, path, sizeof path)) { sendf(fd, "err path must be under sd:/wiiu/ or start with sd:/\n"); return; }
+    size_t len = strlen(path);
+    while (len && path[len - 1] == '/') path[--len] = 0;
+    int n = remove_tree(path);
+    if (!n) { sendf(fd, "err nothing removed at %s\n", path); return; }
+    sendf(fd, "ok %d\n", n);
+    wk_log("rm: %s (%d entr%s)", rel, n, n == 1 ? "y" : "ies");
+}
+
 static size_t handle_put(int fd, const char *line, const unsigned char *have, size_t have_len) {
     char rel[256] = "";
     unsigned long size = 0;
     if (sscanf(line, "put %255s %lu", rel, &size) != 2) { sendf(fd, "err usage: put PATH SIZE\n"); return 0; }
     size_t took = have_len < size ? have_len : size;
-    int bad = rel[0] == '/' || strstr(rel, "..") != NULL;
-#ifdef __WIIU__
-    const char *root = "fs:/vol/external01/wiiu/";
-#else
-    const char *root = "wiiukit-put/"; /* desktop: next to the game, for testing */
-#endif
     char path[400], tmp[410];
-    snprintf(path, sizeof path, "%s%s", root, rel);
+    int bad = !sd_path(rel, path, sizeof path);
     snprintf(tmp, sizeof tmp, "%s.part", path);
     FILE *f = NULL;
     if (!bad) { make_dirs(tmp); f = fopen(tmp, "wb"); }
@@ -344,7 +400,7 @@ static size_t handle_put(int fd, const char *line, const unsigned char *have, si
         fclose(f);
         if (left == 0) { remove(path); rename(tmp, path); } else remove(tmp);
     }
-    if (bad) { sendf(fd, "err path must be relative to sd:/wiiu/\n"); wk_log("put: refused %s", rel); }
+    if (bad) { sendf(fd, "err path must be under sd:/wiiu/ or start with sd:/\n"); wk_log("put: refused %s", rel); }
     else if (!f) { sendf(fd, "err cannot write %s\n", path); wk_log("put: cannot write %s", rel); }
     else if (left) { sendf(fd, "err connection lost\n"); wk_log("put: connection lost during %s", rel); }
     else { sendf(fd, "ok %lu\n", size); wk_log("put: %s (%lu KiB)", rel, (size + 1023) / 1024); }
@@ -368,6 +424,10 @@ static void handle(int fd, char *line) {
         sendf(fd, "png %lu\n", (unsigned long)len);
         send_all(fd, png, len);
         free(png);
+    } else if (!strcmp(cmd, "get")) {
+        handle_get(fd, a);
+    } else if (!strcmp(cmd, "rm")) {
+        handle_rm(fd, a);
     } else if (!strcmp(cmd, "note")) {   /* a line for the console's log (and the SD Installer's screen) */
         const char *t = line + 4;
         while (*t == ' ') t++;

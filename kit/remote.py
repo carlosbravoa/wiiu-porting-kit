@@ -21,7 +21,10 @@ an empty file sd:/wiiu/wiiukit-remote on the console's SD card.
                            objects (shadow maps); nodraw 1 = skip every draw
                            fullsync 1 = old swap (CPU and GPU take turns); res H = draw
                            at height H (720, 900...; 0 = screen's) and scale up
-  put LOCAL PATH           write a file to sd:/wiiu/PATH
+  put LOCAL PATH           write a file to sd:/wiiu/PATH (PATH sd:/... for the card's root,
+                           e.g. sd:/install/NAME/... for WUP Installer GX2)
+  get PATH LOCAL           read sd:/wiiu/PATH (or sd:/... from the card's root) into LOCAL
+  rm PATH                  delete a file, or a folder with everything in it (same paths)
   push DIR APP             copy DIR (a build's wk_content) to sd:/wiiu/apps/APP/content,
                            only files changed since the last push (remembered in .wiiu-pushed)
   install DIR              copy a built project to the card (DIR/build-wiiu/sdcard/wiiu/apps/...),
@@ -86,6 +89,19 @@ def put(c, local, path):
         sys.exit(f'put {path}: {head}')
 
 
+def get(c, path, local):
+    c.s.sendall(f'get {path}\n'.encode())
+    head = c.f.readline().decode(errors='replace').strip()
+    if not head.startswith('ok '):
+        sys.exit(f'get {path}: {head}')
+    n = int(head.split()[1])
+    data = c.f.read(n)
+    if len(data) != n:
+        sys.exit(f'get {path}: connection lost')
+    open(local, 'wb').write(data)
+    print(f'{local}: {n} bytes')
+
+
 def sync(c, src, dest, key):
     """Put every file under SRC to sd:/wiiu/DEST/..., skipping the ones sent
     before unchanged (sha1s remembered in .wiiu-pushed under KEY)."""
@@ -142,6 +158,9 @@ def run(host, commands):
             c = Conn(host)
         if name == 'put':
             put(c, args[0], args[1])
+            continue
+        if name == 'get':
+            get(c, args[0], args[1])
             continue
         if name == 'push':
             push(c, args[0], args[1])
