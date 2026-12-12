@@ -52,4 +52,6 @@ endif()
 
 wiiukit_setup(descent
     NAME "Descent" AUTHOR "Parallax; Wii port by tueidj; Wii U port by cbravo" VERSION "1.0"
-    CONTENT ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    CONTENT ${CMAKE_CURRENT_SOURCE_DIR}/data
+    # the D of the title art (descent.pcx), made with kit/hbl_icon.py
+    HBL_ICON ${CMAKE_CURRENT_SOURCE_DIR}/hbl-icon.png)
