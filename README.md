@@ -142,6 +142,10 @@ the game's folder so the build VM can read it.
     stick: left stick throttle and slide, right stick turn and pitch, ZR/R
     fire, L/ZL slide up/down, d-pad flare/bomb/bank, X/Y cycle weapons,
     B rear view, `−` automap.
+  - Renderer: the perspective texture mapper runs in floating point
+    (`wiiu/tmap_float.c`); the original 16.16 one tears big floors at 640 wide.
+    Live switches for testing: `remote set oldtmap 1`, `tblock N`, `cap N` (frame
+    captures to `save/`), `tdump N` (mapper inputs for a PC replay).
   - Licence: Parallax's source licence is non-commercial only. Publish the
     engine without data. Before any release, rewrite the HMP converter
     (derived from GPL code) and replace the launcher image (box art).
