@@ -24,6 +24,7 @@ static SDL_mutex *lock;
 static char lines[LINES][160];
 static int line_count, files_in;
 static char receiving[160];   /* the big file coming in now, if any */
+static char done[160];        /* "done: APP installed (...)" from ./wiiu install, until the next file */
 
 /* DejaVu Sans, built into the program (font_data.c, made from font/DejaVuSans.ttf
  * at build time): sent the first time with wiiload, the app has no files on the card */
@@ -31,8 +32,14 @@ extern const unsigned char font_data[];
 extern const unsigned int font_size;
 
 static void on_log(const char *line) {
-    if (strncmp(line, "put: ", 5) != 0 && strncmp(line, "remote: ", 8) != 0) return;
+    if (strncmp(line, "put: ", 5) != 0 && strncmp(line, "remote: ", 8) != 0 && strncmp(line, "note: ", 6) != 0) return;
     SDL_LockMutex(lock);
+    if (strncmp(line, "note: done: ", 12) == 0) {
+        snprintf(done, sizeof done, "Done: %s", line + 12);
+        SDL_UnlockMutex(lock);
+        return;
+    }
+    if (strncmp(line, "put: ", 5) == 0) done[0] = 0;
     if (strstr(line, "...")) {   /* "put: receiving X (N KiB)...": shown until it is done */
         snprintf(receiving, sizeof receiving, "%s", line + 5);
         SDL_UnlockMutex(lock);
@@ -82,6 +89,7 @@ int main(int argc, char **argv) {
     SDL_Renderer *ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_PRESENTVSYNC) : NULL;
     TTF_Font *big = TTF_OpenFontRW(SDL_RWFromConstMem(font_data, (int)font_size), 1, 44);
     TTF_Font *small = TTF_OpenFontRW(SDL_RWFromConstMem(font_data, (int)font_size), 1, 24);
+    TTF_Font *mid = TTF_OpenFontRW(SDL_RWFromConstMem(font_data, (int)font_size), 1, 32);
     if (!ren) {
         wk_log("window: %s", SDL_GetError());
         return 1;
@@ -117,6 +125,10 @@ int main(int argc, char **argv) {
             text(ren, small, r, 80, 240 + line_count * 28, green);
         }
         if (!line_count && !receiving[0]) text(ren, small, "Waiting for files...", 80, 240, grey);
+        if (done[0]) {
+            text(ren, mid, done, 80, H - 150, green);
+            text(ren, small, "You can exit now (B), or install something else.", 80, H - 95, white);
+        }
         SDL_UnlockMutex(lock);
         text(ren, small, "B or HOME: exit", 80, H - 60, grey);
         SDL_RenderPresent(ren);
@@ -124,6 +136,7 @@ int main(int argc, char **argv) {
 
     if (big) TTF_CloseFont(big);
     if (small) TTF_CloseFont(small);
+    if (mid) TTF_CloseFont(mid);
     TTF_Quit();
     SDL_DestroyRenderer(ren);
     SDL_DestroyWindow(win);

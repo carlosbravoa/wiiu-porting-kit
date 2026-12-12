@@ -55,6 +55,7 @@ def find(timeout=8.0):
 
 class Conn:
     def __init__(self, host):
+        self.host = host
         try:
             self.s = socket.create_connection((host, PORT), timeout=10)
         except OSError as e:
@@ -91,7 +92,7 @@ def sync(c, src, dest, key):
     import hashlib, json
     state_file = os.path.join(KIT, '.wiiu-pushed')
     state = json.load(open(state_file)) if os.path.exists(state_file) else {}
-    sent = state.setdefault(key, {})
+    sent = state.setdefault(f'{key}@{c.host}', {})   # each console (and Cemu) has its own card
     n = total = 0
     for root, _, files in os.walk(src):
         for name in sorted(files):
@@ -124,6 +125,7 @@ def install(c, src):
     for app in sorted(os.listdir(os.path.join(src, 'apps'))):
         n, total = sync(c, os.path.join(src, 'apps', app), f'apps/{app}', f'install:{app}')
         print(f'{app}: sent {n} file(s), {total // 1024} KiB')
+        c.cmd(f'note done: {app} installed ({n} file(s) sent, {total // 1024} KiB)')
 
 
 def run(host, commands):

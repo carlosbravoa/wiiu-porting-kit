@@ -368,6 +368,11 @@ static void handle(int fd, char *line) {
         sendf(fd, "png %lu\n", (unsigned long)len);
         send_all(fd, png, len);
         free(png);
+    } else if (!strcmp(cmd, "note")) {   /* a line for the console's log (and the SD Installer's screen) */
+        const char *t = line + 4;
+        while (*t == ' ') t++;
+        wk_log("note: %s", t);
+        sendf(fd, "ok\n");
     } else if (!strcmp(cmd, "button")) {
         int bt = button_from_name(a);
         if (bt < 0) { sendf(fd, "err unknown button %s\n", a); return; }
