@@ -84,6 +84,15 @@ SDL_Surface *wk_SDL_ConvertSurfaceFormat_bytes(SDL_Surface *src, Uint32 format, 
  * with -DSDL_CreateTexture=wk_create_texture -include wiiukit.h. */
 SDL_Texture *wk_create_texture(SDL_Renderer *renderer, Uint32 format, int access, int w, int h);
 
+/* For games that open their window and renderer separately and size the
+ * window themselves (to their own resolution, a scaler's size...): on the
+ * Wii U the window is always the TV's 1280x720, and resizing it does nothing,
+ * so the game's letterboxing code sees the real screen. Redirect with
+ * -DSDL_CreateWindow=wk_create_window -DSDL_SetWindowSize=wk_set_window_size
+ * -include wiiukit.h. */
+SDL_Window *wk_create_window(const char *title, int x, int y, int w, int h, Uint32 flags);
+void wk_set_window_size(SDL_Window *window, int w, int h);
+
 /* Remote control for testing (kit/wiiukit_remote.c, PC side kit/remote.py).
  * wk_init starts it when switched on; renderers call the capture pair. */
 void wk_remote_start(const char *app);

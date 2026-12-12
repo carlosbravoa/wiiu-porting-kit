@@ -371,6 +371,24 @@ int wk_create_window_and_renderer(int width, int height, Uint32 window_flags,
 #endif
 }
 
+SDL_Window *wk_create_window(const char *title, int x, int y, int w, int h, Uint32 flags) {
+#ifdef __WIIU__
+    (void)w; (void)h;
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
+    return SDL_CreateWindow(title, x, y, 1280, 720, flags & ~(Uint32)(SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN));
+#else
+    return SDL_CreateWindow(title, x, y, w, h, flags);
+#endif
+}
+
+void wk_set_window_size(SDL_Window *window, int w, int h) {
+#ifdef __WIIU__
+    (void)window; (void)w; (void)h;
+#else
+    SDL_SetWindowSize(window, w, h);
+#endif
+}
+
 SDL_Texture *wk_create_texture(SDL_Renderer *renderer, Uint32 format, int access, int w, int h) {
 #ifdef __WIIU__
     /* Render-target textures in a non-native format (e.g. ARGB8888) come out
