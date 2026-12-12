@@ -35,7 +35,8 @@ function(wiiukit_setup target)
     target_sources(${target} PRIVATE ${WIIUKIT_DIR}/wiiukit.c ${WIIUKIT_DIR}/wiiukit_remote.c)
     target_include_directories(${target} PRIVATE ${WIIUKIT_DIR})
     # remote screenshots in SDL_Renderer games (see wiiukit_remote.c)
-    target_compile_options(${target} PRIVATE "SHELL:-include ${WIIUKIT_DIR}/wiiukit_hooks.h")
+    # C and C++ only: an assembly file cannot take a C header (Descent's PowerPC .S files)
+    target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-include ${WIIUKIT_DIR}/wiiukit_hooks.h>")
 
     # SDL2 and friends through pkg-config; static link flags carry the
     # transitive dependencies (freetype, vorbis, ...) the Wii U needs.

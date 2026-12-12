@@ -18,3 +18,4 @@ shader-override/
 
 # game data that is not ours to commit (Tyrian 2000 freeware: camanis.net/tyrian/tyrian2000.zip)
 /ports/opentyrian/data/
+/ports/descent/data/
