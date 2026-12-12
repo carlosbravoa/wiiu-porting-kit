@@ -330,6 +330,7 @@ static size_t handle_put(int fd, const char *line, const unsigned char *have, si
     snprintf(tmp, sizeof tmp, "%s.part", path);
     FILE *f = NULL;
     if (!bad) { make_dirs(tmp); f = fopen(tmp, "wb"); }
+    if (f && size >= 256 * 1024) wk_log("put: receiving %s (%lu KiB)...", rel, (size + 1023) / 1024);
     if (f) fwrite(have, 1, took, f);
     unsigned long left = size - took;
     unsigned char chunk[4096];

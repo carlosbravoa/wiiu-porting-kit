@@ -138,6 +138,9 @@ void wk_SDL_Quit(void) {
     if (done) return; /* the game's own call, then wk_shutdown's */
     done = 1;
     wk_log("wiiukit: SDL_Quit");
+    /* The remote's thread first: SDL_Quit with it still running, then exit(), hung
+     * OpenTyrian on the console (it quits with SDL_Quit(); exit(code)). */
+    wk_remote_stop();
     SDL_Quit();
 #ifdef __WIIU__
     WHBLogPrint("wiiukit: SDL_Quit done");
@@ -181,6 +184,9 @@ void wk_init(const char *app_name) {
     }
 #endif
     wk_log("wiiukit: app=%s data=%s save=%s", app, data_root, save_root);
+    /* Games that end with exit() (OpenTyrian on quit and on HOME) never return to the
+     * port's main: shut down from here, so the console is still handed back. */
+    atexit(wk_shutdown);
     wk_remote_start(app);
     report_previous_exit();
 }

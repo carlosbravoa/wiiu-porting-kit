@@ -23,10 +23,22 @@
 static SDL_mutex *lock;
 static char lines[LINES][160];
 static int line_count, files_in;
+static char receiving[160];   /* the big file coming in now, if any */
+
+/* DejaVu Sans, built into the program (font_data.c, made from font/DejaVuSans.ttf
+ * at build time): sent the first time with wiiload, the app has no files on the card */
+extern const unsigned char font_data[];
+extern const unsigned int font_size;
 
 static void on_log(const char *line) {
     if (strncmp(line, "put: ", 5) != 0 && strncmp(line, "remote: ", 8) != 0) return;
     SDL_LockMutex(lock);
+    if (strstr(line, "...")) {   /* "put: receiving X (N KiB)...": shown until it is done */
+        snprintf(receiving, sizeof receiving, "%s", line + 5);
+        SDL_UnlockMutex(lock);
+        return;
+    }
+    if (strncmp(line, "put: ", 5) == 0) receiving[0] = 0;
     if (line_count == LINES) {
         memmove(lines[0], lines[1], sizeof lines[0] * (LINES - 1));
         line_count--;
@@ -68,15 +80,13 @@ int main(int argc, char **argv) {
     }
     SDL_Window *win = SDL_CreateWindow("SD Installer", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, W, H, 0);
     SDL_Renderer *ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_PRESENTVSYNC) : NULL;
-    TTF_Font *big = TTF_OpenFont(wk_data_path("DejaVuSans.ttf"), 44);
-    TTF_Font *small = TTF_OpenFont(wk_data_path("DejaVuSans.ttf"), 24);
+    TTF_Font *big = TTF_OpenFontRW(SDL_RWFromConstMem(font_data, (int)font_size), 1, 44);
+    TTF_Font *small = TTF_OpenFontRW(SDL_RWFromConstMem(font_data, (int)font_size), 1, 24);
     if (!ren) {
         wk_log("window: %s", SDL_GetError());
         return 1;
     }
-    /* Sent with wiiload the first time, the app has no content on the card yet: it still
-     * runs (a blank screen), so `./wiiu install installer` can put its own files there. */
-    if (!big || !small) wk_log("installer: no font yet (%s): install the installer itself", TTF_GetError());
+    if (!big || !small) wk_log("installer: font: %s", TTF_GetError());
     SDL_RenderSetLogicalSize(ren, W, H);
     wk_pad_as_keyboard(NULL, 0, 0);   /* B = Escape, + = Return... */
 
@@ -101,6 +111,12 @@ int main(int argc, char **argv) {
         text(ren, small, status, 80, 135, green);
         text(ren, small, hint, 80, 175, grey);
         for (int i = 0; i < line_count; i++) text(ren, small, lines[i], 80, 240 + i * 28, white);
+        if (receiving[0]) {
+            char r[200];
+            snprintf(r, sizeof r, "Now: %s", receiving);
+            text(ren, small, r, 80, 240 + line_count * 28, green);
+        }
+        if (!line_count && !receiving[0]) text(ren, small, "Waiting for files...", 80, 240, grey);
         SDL_UnlockMutex(lock);
         text(ren, small, "B or HOME: exit", 80, H - 60, grey);
         SDL_RenderPresent(ren);
