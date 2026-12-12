@@ -281,6 +281,15 @@ void *gpuAlloc(size_t size, size_t align) {
 
 void retire(void *p) { if (p) S.retired[0].push_back(p); }
 
+// In the background (HOME menu, closing) no GX2 call may run: the console has taken the GPU
+// and a call can block forever. Cache flushes from uploads then only write the CPU's cache
+// back; the console's own GPU work in between leaves the GPU's caches cold anyway.
+void invalidate(GX2InvalidateMode mode, void *p, uint32_t size) {
+    if (!p || !size) return;
+    if (S.background) DCFlushRange(p, size);
+    else GX2Invalidate(mode, p, size);
+}
+
 unsigned curTag() { return S.frame + 1; }
 uint64_t *frameStamps(unsigned tag) { return S.frameTs + (tag & 1) * 8; }
 bool inFlight(unsigned tag) { return tag > S.completed; } // the GPU may still read it
@@ -438,6 +447,7 @@ GX2DepthBuffer *curDepth() {
 }
 
 void bindTargets() {
+    if (S.background) return; // redone when the console gives the GPU back
     GX2SetContextState(S.ctx);
     GX2ColorBuffer *c = curColor();
     GX2DepthBuffer *d = curDepth();
@@ -1058,7 +1068,7 @@ int wkgl_SDL_GL_GetAttribute(SDL_GLattr attr, int *value) {
 }
 int wkgl_SDL_GL_SetSwapInterval(int interval) {
     S.swapInterval = interval ? 1 : 0;
-    if (S.ready) GX2SetSwapInterval((uint32_t)S.swapInterval);
+    if (S.ready && !S.background) GX2SetSwapInterval((uint32_t)S.swapInterval);
     return 0;
 }
 void wkgl_SDL_GL_GetDrawableSize(SDL_Window *, int *w, int *h) { if (w) *w = FB_W; if (h) *h = FB_H; }
@@ -1216,8 +1226,8 @@ GL_APICALL void GL_APIENTRY glScissor(GLint x, GLint y, GLsizei w, GLsizei h) {
 GL_APICALL void GL_APIENTRY glColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a) {
     S.colorMask = r || g || b || a; S.dirtyRaster = true;
 }
-GL_APICALL void GL_APIENTRY glFlush(void) { if (S.ready) GX2Flush(); }
-GL_APICALL void GL_APIENTRY glFinish(void) { if (S.ready) GX2DrawDone(); }
+GL_APICALL void GL_APIENTRY glFlush(void) { if (S.ready && !S.background) GX2Flush(); }
+GL_APICALL void GL_APIENTRY glFinish(void) { if (S.ready && !S.background) GX2DrawDone(); }
 GL_APICALL void GL_APIENTRY glPixelStorei(GLenum pname, GLint v) { if (pname == GL_UNPACK_ALIGNMENT) S.unpackAlign = v; }
 GL_APICALL void GL_APIENTRY glGetIntegerv(GLenum pname, GLint *out) {
     switch (pname) {
@@ -1301,7 +1311,7 @@ static void copyTexels(Texture &t, int x, int y, int w, int h, GLenum format, co
             }
         }
     }
-    GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, t.tex.surface.image, t.tex.surface.imageSize);
+    invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, t.tex.surface.image, t.tex.surface.imageSize);
 }
 
 GL_APICALL void GL_APIENTRY glTexImage2D(GLenum target, GLint level, GLint internal, GLsizei w, GLsizei h, GLint, GLenum format,
@@ -1353,7 +1363,7 @@ GL_APICALL void GL_APIENTRY glTexImage2D(GLenum target, GLint level, GLint inter
         for (Framebuffer *f : S.framebuffers.items) if (f) f->dirty = true;
     }
     if (pixels && t->cpuWritable) copyTexels(*t, 0, 0, w, h, format, pixels);
-    else GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, s.image, s.imageSize);
+    else invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, s.image, s.imageSize);
 }
 GL_APICALL void GL_APIENTRY glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format,
                                             GLenum type, const void *pixels) {
@@ -1477,7 +1487,7 @@ GL_APICALL void GL_APIENTRY glBufferData(GLenum target, GLsizeiptr size, const v
     }
     b->size = (size_t)size;
     if (b->data && data) memcpy(b->data, data, (size_t)size);
-    if (b->data) GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, b->data, (uint32_t)size);
+    if (b->data) invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, b->data, (uint32_t)size);
 }
 GL_APICALL void GL_APIENTRY glBufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const void *data) {
     Buffer *b = boundBuffer(target);
@@ -1491,7 +1501,7 @@ GL_APICALL void GL_APIENTRY glBufferSubData(GLenum target, GLintptr offset, GLsi
         b->drawnTag = 0;
     }
     memcpy((uint8_t *)b->data + offset, data, (size_t)size);
-    GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, b->data, (uint32_t)b->size);
+    invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, b->data, (uint32_t)b->size);
 }
 
 GL_APICALL void GL_APIENTRY glGenVertexArrays(GLsizei n, GLuint *out) { for (GLsizei i = 0; i < n; i++) out[i] = S.vaos.add(); }

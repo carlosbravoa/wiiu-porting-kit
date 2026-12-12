@@ -88,6 +88,12 @@ function(wiiukit_setup target)
     if(WK_CONTENT)
         file(COPY ${WK_CONTENT}/ DESTINATION ${_stage}/${WK_CONTENT_DEST})
     endif()
+    # wiiu-content/ next to the port's CMakeLists.txt: console-only files added to the
+    # content's top folder (kit settings such as wkgl-res and wkgl-aa, port defaults)
+    if(IS_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/wiiu-content)
+        file(GLOB_RECURSE _wiiu_content CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/wiiu-content/*)
+        file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/wiiu-content/ DESTINATION ${_stage})
+    endif()
     set_target_properties(${target} PROPERTIES WK_CONTENT_STAGE ${_stage})
     file(REMOVE ${CMAKE_CURRENT_BINARY_DIR}/${target}.wuhb) # repackage on every configure
     set(WK_CONTENT ${_stage})
