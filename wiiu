@@ -11,6 +11,8 @@
 #                              template + all ports) for the Homebrew Launcher; --aroma adds .wuhb
 #                              bundles, --remote adds wiiu/wiiukit-remote (remote control on)
 #   ./wiiu remote CMD...         drive a running game over the network (kit/remote.py help)
+#   ./wiiu install DIR [IP]      copy a built project to the console's SD card over the network
+#                                (start the SD Installer app, installer/, from the Homebrew Launcher first)
 #   ./wiiu shell               shell inside the build environment
 #   ./wiiu send FILE.rpx IP    push a build to the console over the network (wiiload)
 #   ./wiiu log                 print the console's UDP log (port 4405)
@@ -123,6 +125,11 @@ sdcard)
     ;;
 remote)
     exec python3 "$KIT_ROOT/kit/remote.py" "$@"
+    ;;
+install)
+    # over the network, through the remote of whatever kit app is running (the SD Installer app, or any game)
+    dir=$(readlink -f "${1:?usage: wiiu install DIR [IP]}")
+    exec python3 "$KIT_ROOT/kit/remote.py" ${2:+--host "$2"} "install $dir"
     ;;
 shell)
     if native; then exec bash; else vm_up; exec fcvm shell "$VM"; fi

@@ -19,6 +19,8 @@ void wk_shutdown(void);
 /* printf-style log. Wii U: UDP broadcast on port 4405 (listen with
  * `nc -ul 4405`) and the system log (visible in Cemu). Desktop: stderr. */
 void wk_log(const char *fmt, ...);
+/* Also hand every wk_log line to fn (any thread: the remote logs from its own). */
+void wk_set_log_listener(void (*fn)(const char *line));
 
 /* Path of a read-only asset, e.g. wk_data_path("sfx/drop.wav").
  * Wii U: inside the .wuhb bundle if present, else sd:/wiiu/apps/<app>/content/.

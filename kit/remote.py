@@ -24,6 +24,9 @@ an empty file sd:/wiiu/wiiukit-remote on the console's SD card.
   put LOCAL PATH           write a file to sd:/wiiu/PATH
   push DIR APP             copy DIR (a build's wk_content) to sd:/wiiu/apps/APP/content,
                            only files changed since the last push (remembered in .wiiu-pushed)
+  install DIR              copy a built project to the card (DIR/build-wiiu/sdcard/wiiu/apps/...),
+                           only files changed since the last install. Needs a kit game with
+                           the remote on, or the SD Installer app (installer/), running
   quit                     ask the game to exit
 Several commands may be joined with ';' in one call:
   remote.py "press a; wait 500; shot title.png"
@@ -82,11 +85,13 @@ def put(c, local, path):
         sys.exit(f'put {path}: {head}')
 
 
-def push(c, src, app):
+def sync(c, src, dest, key):
+    """Put every file under SRC to sd:/wiiu/DEST/..., skipping the ones sent
+    before unchanged (sha1s remembered in .wiiu-pushed under KEY)."""
     import hashlib, json
     state_file = os.path.join(KIT, '.wiiu-pushed')
     state = json.load(open(state_file)) if os.path.exists(state_file) else {}
-    sent = state.setdefault(app, {})
+    sent = state.setdefault(key, {})
     n = total = 0
     for root, _, files in os.walk(src):
         for name in sorted(files):
@@ -95,12 +100,30 @@ def push(c, src, app):
             digest = hashlib.sha1(open(local, 'rb').read()).hexdigest()
             if sent.get(rel) == digest:
                 continue
-            put(c, local, f'apps/{app}/content/{rel}')
+            put(c, local, f'{dest}/{rel}' if dest else rel)
             sent[rel] = digest
             n += 1
             total += os.path.getsize(local)
             json.dump(state, open(state_file, 'w'), indent=0)
+    return n, total
+
+
+def push(c, src, app):
+    n, total = sync(c, src, f'apps/{app}/content', app)
     print(f'pushed {n} file(s), {total // 1024} KiB')
+
+
+def install(c, src):
+    # SRC: a project folder (its build-wiiu/sdcard/wiiu is used) or a folder laid out like sd:/wiiu
+    for cand in (os.path.join(src, 'build-wiiu', 'sdcard', 'wiiu'), os.path.join(src, 'sdcard', 'wiiu'), src):
+        if os.path.isdir(os.path.join(cand, 'apps')):
+            src = cand
+            break
+    else:
+        sys.exit(f'install: no apps/ folder under {src} (build the project first)')
+    for app in sorted(os.listdir(os.path.join(src, 'apps'))):
+        n, total = sync(c, os.path.join(src, 'apps', app), f'apps/{app}', f'install:{app}')
+        print(f'{app}: sent {n} file(s), {total // 1024} KiB')
 
 
 def run(host, commands):
@@ -120,6 +143,9 @@ def run(host, commands):
             continue
         if name == 'push':
             push(c, args[0], args[1])
+            continue
+        if name == 'install':
+            install(c, args[0])
             continue
         if name == 'shot':
             path = args[0] if args and not args[0].isdigit() else None

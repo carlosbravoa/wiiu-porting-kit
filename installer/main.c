@@ -1,0 +1,117 @@
+/* SD Installer: a kit app that does nothing but keep the remote on, so a PC
+ * can copy games to the SD card over the network while it runs:
+ *
+ *     ./wiiu install ports/NAME          (from the kit, after ./wiiu build)
+ *
+ * It shows the console's address and the files as they arrive.
+ * B, + or HOME leave. */
+#include <SDL2/SDL.h>
+#include <SDL2/SDL_ttf.h>
+#include <stdio.h>
+#include <string.h>
+
+#ifdef __WIIU__
+#include <nn/ac.h>
+#endif
+
+#include "wiiukit.h"
+
+#define W 1280
+#define H 720
+#define LINES 15
+
+static SDL_mutex *lock;
+static char lines[LINES][160];
+static int line_count, files_in;
+
+static void on_log(const char *line) {
+    if (strncmp(line, "put: ", 5) != 0 && strncmp(line, "remote: ", 8) != 0) return;
+    SDL_LockMutex(lock);
+    if (line_count == LINES) {
+        memmove(lines[0], lines[1], sizeof lines[0] * (LINES - 1));
+        line_count--;
+    }
+    snprintf(lines[line_count++], sizeof lines[0], "%s", line);
+    if (strncmp(line, "put: ", 5) == 0 && strstr(line, "KiB)")) files_in++;
+    SDL_UnlockMutex(lock);
+}
+
+static void text(SDL_Renderer *ren, TTF_Font *font, const char *s, int x, int y, SDL_Color c) {
+    if (!font || !s[0]) return;
+    SDL_Surface *surf = TTF_RenderUTF8_Blended(font, s, c);
+    if (!surf) return;
+    SDL_Texture *t = SDL_CreateTextureFromSurface(ren, surf);
+    SDL_Rect r = { x, y, surf->w, surf->h };
+    SDL_FreeSurface(surf);
+    if (t) { SDL_RenderCopy(ren, t, NULL, &r); SDL_DestroyTexture(t); }
+}
+
+static void address(char *out, size_t n) {
+    snprintf(out, n, "address unknown");
+#ifdef __WIIU__
+    uint32_t ip = 0;
+    ACInitialize();
+    if (NNResult_IsSuccess(ACGetAssignedAddress(&ip)) && ip)
+        snprintf(out, n, "%u.%u.%u.%u", (unsigned)(ip >> 24), (unsigned)(ip >> 16) & 255, (unsigned)(ip >> 8) & 255, (unsigned)ip & 255);
+#endif
+}
+
+int main(int argc, char **argv) {
+    (void)argc; (void)argv;
+    lock = SDL_CreateMutex();
+    wk_set_log_listener(on_log);
+    wk_init("installer");   /* content/wk-remote keeps the remote on for this app */
+
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0 || TTF_Init() != 0) {
+        wk_log("init: %s", SDL_GetError());
+        return 1;
+    }
+    SDL_Window *win = SDL_CreateWindow("SD Installer", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, W, H, 0);
+    SDL_Renderer *ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_PRESENTVSYNC) : NULL;
+    TTF_Font *big = TTF_OpenFont(wk_data_path("DejaVuSans.ttf"), 44);
+    TTF_Font *small = TTF_OpenFont(wk_data_path("DejaVuSans.ttf"), 24);
+    if (!ren) {
+        wk_log("window: %s", SDL_GetError());
+        return 1;
+    }
+    /* Sent with wiiload the first time, the app has no content on the card yet: it still
+     * runs (a blank screen), so `./wiiu install installer` can put its own files there. */
+    if (!big || !small) wk_log("installer: no font yet (%s): install the installer itself", TTF_GetError());
+    SDL_RenderSetLogicalSize(ren, W, H);
+    wk_pad_as_keyboard(NULL, 0, 0);   /* B = Escape, + = Return... */
+
+    char ip[32], hint[160];
+    address(ip, sizeof ip);
+    snprintf(hint, sizeof hint, "On the PC, in the kit:   ./wiiu install ports/NAME %s", ip);
+    const SDL_Color white = { 255, 255, 255, 255 }, grey = { 170, 180, 200, 255 }, green = { 140, 230, 150, 255 };
+
+    int running = 1;
+    while (running && !wk_exiting()) {
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_QUIT) running = 0;
+            if (e.type == SDL_KEYDOWN && (e.key.keysym.sym == SDLK_ESCAPE || e.key.keysym.sym == SDLK_RETURN)) running = 0;
+        }
+        SDL_SetRenderDrawColor(ren, 22, 26, 40, 255);
+        SDL_RenderClear(ren);
+        text(ren, big, "SD Installer", 80, 60, white);
+        char status[64];
+        SDL_LockMutex(lock);
+        snprintf(status, sizeof status, "Ready at %s  -  %d file(s) received", ip, files_in);
+        text(ren, small, status, 80, 135, green);
+        text(ren, small, hint, 80, 175, grey);
+        for (int i = 0; i < line_count; i++) text(ren, small, lines[i], 80, 240 + i * 28, white);
+        SDL_UnlockMutex(lock);
+        text(ren, small, "B or HOME: exit", 80, H - 60, grey);
+        SDL_RenderPresent(ren);
+    }
+
+    if (big) TTF_CloseFont(big);
+    if (small) TTF_CloseFont(small);
+    TTF_Quit();
+    SDL_DestroyRenderer(ren);
+    SDL_DestroyWindow(win);
+    SDL_Quit();
+    wk_shutdown();
+    return 0;
+}

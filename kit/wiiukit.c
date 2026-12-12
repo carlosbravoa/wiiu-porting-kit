@@ -50,6 +50,9 @@ static int dir_exists(const char *p) {
     return stat(p, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
+static void (*log_listener)(const char *line);
+void wk_set_log_listener(void (*fn)(const char *line)) { log_listener = fn; }
+
 void wk_log(const char *fmt, ...) {
     char buf[1024];
     va_list ap;
@@ -62,6 +65,7 @@ void wk_log(const char *fmt, ...) {
     fprintf(stderr, "%s\n", buf);
 #endif
     wk_remote_log(buf);
+    if (log_listener) log_listener(buf);
     if (exit_trace) {
         fprintf(exit_trace, "%s\n", buf);
         fflush(exit_trace);

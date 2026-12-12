@@ -343,10 +343,10 @@ static size_t handle_put(int fd, const char *line, const unsigned char *have, si
         fclose(f);
         if (left == 0) { remove(path); rename(tmp, path); } else remove(tmp);
     }
-    if (bad) sendf(fd, "err path must be relative to sd:/wiiu/\n");
-    else if (!f) sendf(fd, "err cannot write %s\n", path);
-    else if (left) sendf(fd, "err connection lost\n");
-    else sendf(fd, "ok %lu\n", size);
+    if (bad) { sendf(fd, "err path must be relative to sd:/wiiu/\n"); wk_log("put: refused %s", rel); }
+    else if (!f) { sendf(fd, "err cannot write %s\n", path); wk_log("put: cannot write %s", rel); }
+    else if (left) { sendf(fd, "err connection lost\n"); wk_log("put: connection lost during %s", rel); }
+    else { sendf(fd, "ok %lu\n", size); wk_log("put: %s (%lu KiB)", rel, (size + 1023) / 1024); }
     return took;
 }
 
