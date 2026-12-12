@@ -32,7 +32,8 @@ extern const unsigned char font_data[];
 extern const unsigned int font_size;
 
 static void on_log(const char *line) {
-    if (strncmp(line, "put: ", 5) != 0 && strncmp(line, "remote: ", 8) != 0 && strncmp(line, "note: ", 6) != 0) return;
+    if (strncmp(line, "put: ", 5) != 0 && strncmp(line, "get: ", 5) != 0 && strncmp(line, "rm: ", 4) != 0 &&
+        strncmp(line, "remote: ", 8) != 0 && strncmp(line, "note: ", 6) != 0) return;
     SDL_LockMutex(lock);
     if (strncmp(line, "note: done: ", 12) == 0) {
         snprintf(done, sizeof done, "Done: %s", line + 12);
