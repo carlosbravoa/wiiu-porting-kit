@@ -1603,16 +1603,24 @@ GL_APICALL void GL_APIENTRY glBufferData(GLenum target, GLsizeiptr size, const v
 GL_APICALL void GL_APIENTRY glBufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const void *data) {
     Buffer *b = boundBuffer(target);
     if (!b || !b->data || (size_t)(offset + size) > b->size) { setError(GL_INVALID_VALUE); return; }
+    // A buffer the GPU may still be reading is replaced, not written: the copy
+    // is the price of a partial write into one. Only the bytes that changed in
+    // memory are flushed, which keeps many small writes a frame cheap.
+    bool moved = false;
     if (inFlight(b->drawnTag)) {
         void *fresh = gpuAlloc(b->size, 0x100);
         if (!fresh) return;
-        memcpy(fresh, b->data, b->size);
+        size_t end = (size_t)(offset + size);
+        if (offset > 0) memcpy(fresh, b->data, (size_t)offset);
+        if (end < b->size) memcpy((uint8_t *)fresh + end, (uint8_t *)b->data + end, b->size - end);
         retire(b->data);
         b->data = fresh;
         b->drawnTag = 0;
+        moved = true;
     }
     memcpy((uint8_t *)b->data + offset, data, (size_t)size);
-    invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, b->data, (uint32_t)b->size);
+    if (moved) invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, b->data, (uint32_t)b->size);
+    else invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, (uint8_t *)b->data + offset, (uint32_t)size);
 }
 
 GL_APICALL void GL_APIENTRY glGenVertexArrays(GLsizei n, GLuint *out) { for (GLsizei i = 0; i < n; i++) out[i] = S.vaos.add(); }

@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.13)
+project(glsub CXX C)
+include(${CMAKE_CURRENT_SOURCE_DIR}/../../kit/wiiukit.cmake)
+add_executable(glsub main.cpp)
+wiiukit_setup(glsub NAME "wkgl buffer sub data" AUTHOR "wiiukit")
+wiiukit_use_gl(glsub)
+wiiukit_gl_shaders(glsub SOURCES main.cpp PAIRS VS_Q:FS_Q)
