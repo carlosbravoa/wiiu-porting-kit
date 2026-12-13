@@ -39,7 +39,7 @@ You need Linux, CMake, Python 3 and devkitPro with the Wii U packages
 (`wiiu-dev`, `wiiu-sdl2` and the SDL2 add-ons a game uses: `wiiu-sdl2_mixer`,
 `wiiu-sdl2_ttf`, `wiiu-sdl2_image`). With `$DEVKITPRO` set, `./wiiu build` runs
 natively. Without it, the script builds inside a sandbox VM made from the
-`devkitpro/devkitppc` image with the `fcvm` tool; adapt the `run` function in
+`devkitpro/devkitppc` image with [fcvm](https://github.com/carlosbravoa/fcvm); adapt the `run` function in
 `wiiu` if you use Docker instead.
 
 Not in git, fetched or built separately:
