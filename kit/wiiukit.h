@@ -126,6 +126,9 @@ void wk_drc_init(void);
 void wk_SDL_RenderPresent(SDL_Renderer *r);
 void wk_SDL_CloseAudioDevice(SDL_AudioDeviceID dev);
 void wk_SDL_CloseAudio(void);
+SDL_AudioDeviceID wk_SDL_OpenAudioDevice(const char *device, int iscapture, const SDL_AudioSpec *desired,
+                                         SDL_AudioSpec *obtained, int allowed_changes);
+int wk_SDL_OpenAudio(SDL_AudioSpec *desired, SDL_AudioSpec *obtained);
 void wk_SDL_Quit(void);
 /* 1 once the game has been asked to quit (its log lines then also go to the SD card). */
 int wk_exiting(void);

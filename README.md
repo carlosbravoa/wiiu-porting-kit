@@ -87,6 +87,11 @@ last install to that address. Any running kit game with the remote on accepts it
 as well. First time on a card:
 `./wiiu send installer/build-wiiu/installer.rpx IP`, then `./wiiu install installer IP`.
 
+A test cycle with no hands on the console: `./wiiu install DIR IP` over the
+running game, `python3 kit/remote.py --host IP quit` (back to the Homebrew
+Launcher), wait about 12 s, `./wiiu send DIR/build-wiiu/NAME.rpx IP` to start
+the new build. A sent `.rpx` runs from memory; only `install` writes the card.
+
 ## The GamePad's screen
 
 By default the GamePad mirrors the TV. A game can show its own picture there
@@ -110,6 +115,18 @@ output and accept such buffers, so `CEMU_AUTOSHOT_DRC=1 ./wiiu shots ...` captur
   with `SDL_WINDOW_WIIU_TV_ONLY` and `SDL_WINDOW_WIIU_GAMEPAD_ONLY`.
 - Gamepad touch arrives as touch events and as emulated mouse events.
 - Audio is 48 kHz natively.
+- Audio buffers under 1024 frames lose half the sound on the console (the
+  callback comes too seldom; heard as a constant buzz over the real sound).
+  The kit raises smaller requests to 1024 and logs it; define
+  `WK_AUDIO_KEEP_SAMPLES` for a game whose callback cannot take a larger buffer.
+- Converting a huge float to `int` saturates to `INT_MAX` on PowerPC where x86
+  gives `INT_MIN`, so a stray value a PC build hides can crash here. A
+  `std::set_terminate` handler in `port_main` that logs the exception's
+  `what()` before `abort()` makes such crashes findable.
+- Worker threads: do not wait in a loop for a thread to arrive on a core after
+  `OSSetThreadAffinity` (it froze the console now and then), and do not key
+  per-thread data on `OSGetCoreId()`. `OSSetThreadSpecific` gives each thread
+  its own slot, as the stand-in for `thread_local`, which does not link.
 
 ## Emulator
 

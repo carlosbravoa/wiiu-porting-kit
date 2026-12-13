@@ -10,5 +10,10 @@
 #define SDL_CloseAudioDevice wk_SDL_CloseAudioDevice
 #define SDL_CloseAudio wk_SDL_CloseAudio
 #define SDL_Quit wk_SDL_Quit
+/* Audio buffers under 1024 frames lose half the sound on the console. */
+#ifndef WK_AUDIO_KEEP_SAMPLES
+#define SDL_OpenAudioDevice wk_SDL_OpenAudioDevice
+#define SDL_OpenAudio wk_SDL_OpenAudio
+#endif
 #endif
 #endif

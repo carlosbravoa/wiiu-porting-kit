@@ -12,6 +12,8 @@
 #undef SDL_ConvertSurfaceFormat
 #undef SDL_RenderPresent
 #undef SDL_CloseAudioDevice
+#undef SDL_OpenAudioDevice
+#undef SDL_OpenAudio
 #undef SDL_CloseAudio
 #undef SDL_Quit
 
@@ -182,6 +184,32 @@ static void quit_to_hbl(void) {
 }
 #endif
 
+/* On the console a device opened with 512-frame buffers got its callback about
+ * 52 times a second where 94 were needed (48 kHz float stereo, measured in one
+ * game): half the sound missing, heard as a constant buzz. From 1024 frames up
+ * the rate is right. So smaller requests are raised; a game whose callback
+ * cannot take a larger buffer builds with WK_AUDIO_KEEP_SAMPLES defined. */
+#define WK_MIN_AUDIO_SAMPLES 1024
+static const SDL_AudioSpec *audio_spec(const SDL_AudioSpec *want, SDL_AudioSpec *mine) {
+    if (!want || want->samples >= WK_MIN_AUDIO_SAMPLES) return want;
+    *mine = *want;
+    mine->samples = WK_MIN_AUDIO_SAMPLES;
+    wk_log("wiiukit: audio buffer raised from %u to %u frames", (unsigned)want->samples, (unsigned)mine->samples);
+    return mine;
+}
+SDL_AudioDeviceID wk_SDL_OpenAudioDevice(const char *device, int iscapture, const SDL_AudioSpec *desired,
+                                         SDL_AudioSpec *obtained, int allowed_changes) {
+    SDL_AudioSpec mine;
+    return SDL_OpenAudioDevice(device, iscapture, iscapture ? desired : audio_spec(desired, &mine), obtained, allowed_changes);
+}
+int wk_SDL_OpenAudio(SDL_AudioSpec *desired, SDL_AudioSpec *obtained) {
+    SDL_AudioSpec mine;
+    const SDL_AudioSpec *use = audio_spec(desired, &mine);
+    int r = SDL_OpenAudio((SDL_AudioSpec *)use, obtained);
+    /* with no "obtained", SDL writes what it opened back into "desired" */
+    if (r == 0 && !obtained && use != desired) { desired->samples = mine.samples; desired->size = mine.size; desired->silence = mine.silence; }
+    return r;
+}
 void wk_SDL_CloseAudioDevice(SDL_AudioDeviceID dev) {
     wk_log("wiiukit: closing audio device %u", (unsigned)dev);
     SDL_CloseAudioDevice(dev);
