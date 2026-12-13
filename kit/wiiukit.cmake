@@ -146,6 +146,17 @@ function(wiiukit_setup target)
         COMMENT "Staging sdcard/wiiu/apps/${WK_APP}")
 endfunction()
 
+# Optional: replaces the C library's sqrt/sqrtf/hypot/hypotf, which are very
+# slow on this CPU (439 ns a call against 70 on a real console), with ones built
+# on the frsqrte instruction. Results can differ from the library's in the last
+# bit, so leave it out of games that must match a desktop peer bit for bit.
+# Does nothing on desktop builds.
+function(wiiukit_fast_sqrt target)
+    if(WIIU)
+        target_sources(${target} PRIVATE ${WIIUKIT_DIR}/compat/wk_fastsqrt.c)
+    endif()
+endfunction()
+
 # OpenGL ES 3.0 for a target. Desktop: the system's GLESv2. Wii U: wkgl, the
 # kit's GLES-on-GX2 layer (kit/gl), with CafeGLSL compiling the game's GLSL.
 # Every source of the target gets wkgl_sdl.h force-included, which redirects

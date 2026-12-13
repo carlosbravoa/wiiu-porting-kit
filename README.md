@@ -178,6 +178,21 @@ the game's folder so the build VM can read it.
   and no issue reports. `-DRACE_ARGS="--ai --race 1 --press EEEE"` makes a
   self-driving test build.
 
+## Slow maths on the console
+
+The Wii U's CPU has no square-root instruction, and the C library's `sqrt()` is
+a slow portable one: 439 ns a call on a real console. A physics step that takes
+a few hundred roots per object spends milliseconds there. One line in the
+port's CMake swaps in versions built on the CPU's `frsqrte` instruction (70 ns):
+
+    wiiukit_fast_sqrt(target)      # sqrt, sqrtf, hypot, hypotf; nothing on desktop
+
+Results are within one unit in the last place, not always identical to the
+library's, so leave it out of a game that must stay bit for bit in step with a
+desktop peer. For scale, on the same console: `sin`/`cos` 120 ns, `atan2` 136,
+`exp` 154, `pow` 418, a division 25, a multiply-add 5. Cemu overstates the
+library `sqrt` about seven times, so take such timings on hardware.
+
 ## OpenGL ES
 
 The Wii U has no OpenGL. `kit/gl/wkgl.cpp` implements the subset of OpenGL ES
