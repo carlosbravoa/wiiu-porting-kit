@@ -746,7 +746,16 @@ void refreshSampler(Texture &t) {
     GX2InitSamplerClamping(&t.sampler, clampMode(t.wrapS), clampMode(t.wrapT), GX2_TEX_CLAMP_MODE_CLAMP);
     GX2InitSamplerXYFilter(&t.sampler, t.magFilter == GL_LINEAR ? GX2_TEX_XY_FILTER_MODE_LINEAR : GX2_TEX_XY_FILTER_MODE_POINT,
                            minLinear ? GX2_TEX_XY_FILTER_MODE_LINEAR : GX2_TEX_XY_FILTER_MODE_POINT, GX2_TEX_ANISO_RATIO_NONE);
-    GX2InitSamplerZMFilter(&t.sampler, GX2_TEX_Z_FILTER_MODE_NONE, GX2_TEX_MIP_FILTER_MODE_NONE);
+    // Mip levels exist only after glGenerateMipmap; until then a mipmap min filter samples
+    // the base level (desktop GL would call the texture incomplete and give black).
+    int levels = (int)t.tex.surface.mipLevels;
+    GX2TexMipFilterMode mip = GX2_TEX_MIP_FILTER_MODE_NONE;
+    if (levels > 1) {
+        if (t.minFilter == GL_LINEAR_MIPMAP_LINEAR || t.minFilter == GL_NEAREST_MIPMAP_LINEAR) mip = GX2_TEX_MIP_FILTER_MODE_LINEAR;
+        else if (t.minFilter == GL_LINEAR_MIPMAP_NEAREST || t.minFilter == GL_NEAREST_MIPMAP_NEAREST) mip = GX2_TEX_MIP_FILTER_MODE_POINT;
+    }
+    GX2InitSamplerZMFilter(&t.sampler, GX2_TEX_Z_FILTER_MODE_NONE, mip);
+    GX2InitSamplerLOD(&t.sampler, 0.0f, mip == GX2_TEX_MIP_FILTER_MODE_NONE ? 0.0f : (float)(levels - 1), 0.0f);
     GX2InitSamplerDepthCompare(&t.sampler, t.compareMode == GL_COMPARE_REF_TO_TEXTURE ? compareFunc(t.compareFunc)
                                                                                       : GX2_COMPARE_FUNC_NEVER);
 }
@@ -1290,7 +1299,7 @@ GL_APICALL void GL_APIENTRY glDeleteTextures(GLsizei n, const GLuint *ids) {
     for (GLsizei i = 0; i < n; i++) {
         Texture *t = S.textures.get(ids[i]);
         if (!t) continue;
-        retire(t->tex.surface.image);
+        retire(t->tex.surface.image); // mip levels live in the same block
         S.textures.remove(ids[i]);
     }
 }
@@ -1315,7 +1324,73 @@ GL_APICALL void GL_APIENTRY glTexParameteri(GLenum target, GLenum pname, GLint v
     }
     t->samplerDirty = true;
 }
-GL_APICALL void GL_APIENTRY glGenerateMipmap(GLenum) {}
+// Mip levels for a CPU-written (linear) texture: a 2x2 box filter per level, written into a
+// mipmap block laid out the way GX2CalcSurfaceSizeAndAlignment describes it (level 1 first,
+// level n at mipLevelOffset[n - 1]). Render-target textures (tiled) are not handled.
+GL_APICALL void GL_APIENTRY glGenerateMipmap(GLenum target) {
+    Texture *t = target == GL_TEXTURE_2D ? S.textures.get(S.unitTex[S.activeUnit]) : nullptr;
+    if (!t || !t->allocated) return;
+    if (!t->cpuWritable) {
+        static bool said;
+        if (!said) { said = true; WKLOG("glGenerateMipmap on a render-target texture is not supported\n"); }
+        return;
+    }
+    GX2Surface &s = t->tex.surface;
+    int w = (int)s.width, h = (int)s.height, levels = 1;
+    for (int lw = w, lh = h; lw > 1 || lh > 1; lw = lw > 1 ? lw / 2 : 1, lh = lh > 1 ? lh / 2 : 1) levels++;
+    if (levels < 2) return;
+    if (inFlight(t->drawnTag)) gpuIdle();
+    if ((int)s.mipLevels != levels || !s.mipmaps) {
+        // The texture moves to one new block holding level 0 and, at mipLevelOffset[0], the
+        // chain: GX2's own layout, and a fresh address rather than a texture that changes
+        // its level count in place (Cemu's texture cache keys on both).
+        GX2Surface n = s;
+        n.mipLevels = (uint32_t)levels;
+        n.image = n.mipmaps = nullptr;
+        GX2CalcSurfaceSizeAndAlignment(&n);
+        if (n.pitch != s.pitch || n.imageSize < s.imageSize || n.mipLevels < 2 || !n.mipmapSize ||
+            n.mipLevelOffset[0] < n.imageSize) {
+            WKLOG("glGenerateMipmap: unexpected layout for %dx%d (levels %u, mipmap bytes %u)\n", w, h, n.mipLevels, n.mipmapSize);
+            return;
+        }
+        uint8_t *block = (uint8_t *)gpuAlloc(n.mipLevelOffset[0] + n.mipmapSize, n.alignment);
+        if (!block) return;
+        memcpy(block, s.image, s.imageSize);
+        n.image = block;
+        n.mipmaps = block + n.mipLevelOffset[0];
+        retire(s.image); // the old block (and old chain, if the size changed)
+        s = n;
+        invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, s.image, s.imageSize);
+        levels = (int)s.mipLevels;
+        t->tex.viewNumMips = s.mipLevels;
+        GX2InitTextureRegs(&t->tex);
+        t->samplerDirty = true;
+        for (Framebuffer *f : S.framebuffers.items) if (f) f->dirty = true;
+    }
+    int bpp = s.format == GX2_SURFACE_FORMAT_UNORM_R8 ? 1 : 4;
+    const uint8_t *src = (const uint8_t *)s.image;
+    int sw = w, sh = h;
+    size_t spitch = (size_t)s.pitch * (size_t)bpp;
+    for (int level = 1; level < levels; level++) {
+        int dw = sw > 1 ? sw / 2 : 1, dh = sh > 1 ? sh / 2 : 1;
+        GX2Surface lv;
+        initSurface(lv, dw, dh, s.format, s.use, s.tileMode); // this level's own pitch
+        size_t dpitch = (size_t)lv.pitch * (size_t)bpp;
+        uint8_t *dst = (uint8_t *)s.mipmaps + (level == 1 ? 0 : s.mipLevelOffset[level - 1]);
+        int xs = sw > 1 ? 2 : 1, ys = sh > 1 ? 2 : 1; // a one-texel-wide (or -high) level averages pairs only
+        for (int y = 0; y < dh; y++) {
+            const uint8_t *r0 = src + (size_t)(y * ys) * spitch, *r1 = r0 + (size_t)(ys - 1) * spitch;
+            uint8_t *o = dst + (size_t)y * dpitch;
+            for (int x = 0; x < dw; x++) {
+                const uint8_t *a = r0 + (size_t)(x * xs) * (size_t)bpp, *b = a + (size_t)(xs - 1) * (size_t)bpp;
+                const uint8_t *c = r1 + (size_t)(x * xs) * (size_t)bpp, *d = c + (size_t)(xs - 1) * (size_t)bpp;
+                for (int k = 0; k < bpp; k++) o[x * bpp + k] = (uint8_t)((a[k] + b[k] + c[k] + d[k] + 2) / 4);
+            }
+        }
+        src = dst; spitch = dpitch; sw = dw; sh = dh;
+    }
+    invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, s.mipmaps, s.mipmapSize);
+}
 
 static int texelBytes(GLenum format) {
     switch (format) {
@@ -1383,7 +1458,7 @@ GL_APICALL void GL_APIENTRY glTexImage2D(GLenum target, GLint level, GLint inter
     bool same = t->allocated && (int)s.width == w && (int)s.height == h && s.format == fmt && s.use == (GX2SurfaceUse)use &&
                 s.tileMode == tile;
     if (!same) {
-        retire(s.image);
+        retire(s.image); // mip levels, if any, live in the same block
         memset(&t->tex, 0, sizeof t->tex);
         initSurface(s, w, h, fmt, use, tile);
         s.image = gpuAlloc(s.imageSize, s.alignment);

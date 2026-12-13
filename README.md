@@ -193,8 +193,9 @@ folder; `./wiiu collect-shaders ports/NAME APP` moves it into
 `ports/NAME/shaders/`, where the next build compiles it.
 
 Covered: programs and loose uniforms, VAOs/VBOs, instancing, indexed draws,
-RGBA8/R8/depth textures, shadow samplers, framebuffer objects, the usual
-raster state. `gltests/` holds plain GLES3 test programs to compare against
+RGBA8/R8/depth textures, mipmaps (`glGenerateMipmap` on uploaded textures),
+shadow samplers, framebuffer objects, the usual raster state including
+per-channel colour masks, blend equations and separate blend functions. `gltests/` holds plain GLES3 test programs to compare against
 desktop. `ports/city-taxi` (Pastel Taxi) runs on it in Cemu.
 
 Resolution: wkgl draws at the TV's resolution (1080p when the console is set

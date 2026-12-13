@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.13)
+project(glmip CXX C)
+include(${CMAKE_CURRENT_SOURCE_DIR}/../../kit/wiiukit.cmake)
+add_executable(glmip main.cpp)
+wiiukit_setup(glmip NAME "wkgl mipmaps" AUTHOR "wiiukit")
+wiiukit_use_gl(glmip)
+wiiukit_gl_shaders(glmip SOURCES main.cpp PAIRS VS_RECT:FS_TEX)
