@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.13)
+project(glhud CXX C)
+include(${CMAKE_CURRENT_SOURCE_DIR}/../../kit/wiiukit.cmake)
+add_executable(glhud main.cpp)
+wiiukit_setup(glhud NAME "wkgl hud alpha" AUTHOR "wiiukit")
+wiiukit_use_gl(glhud)
+wiiukit_gl_shaders(glhud SOURCES main.cpp PAIRS VS_RECT:FS_TEX VS_RECT:FS_COL)
