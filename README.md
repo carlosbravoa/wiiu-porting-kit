@@ -29,7 +29,7 @@ but have not been tried on a console running Aroma.
 | OpenTyrian2000 | SDL_Renderer, 2D, source unmodified | Plays at full speed |
 | Descent | Software 3D renderer (from a Wii port) | 60 fps, with a live automap and touch keyboard on the GamePad |
 | Pastel Taxi | OpenGL ES 3.0 through wkgl | About 33 fps at 720p with 2x MSAA |
-| Low Poly Race | OpenGL ES 3.0 through wkgl | In progress, in its own fork with cut-down shaders |
+| Low Poly Race | OpenGL ES 3.0 through wkgl | 38 to 60 fps at 720p with 2x MSAA, as an adaptation in its own fork with cut-down shaders |
 
 Details for each are under [Ports](#ports).
 
@@ -235,6 +235,13 @@ Measured on a real Wii U:
   `pow` 418, a division 25, a multiply-add 5.
 - **Small writes into a vertex buffer already drawn this frame** copy the whole
   buffer. Batch them into one upload a frame.
+- **One core is about ten times slower than a core of a current PC** on C++
+  with double maths. That is a fair first budget from PC timings, but measure
+  each optimisation on the console: several that a PC profile pointed at gave
+  nothing there.
+- **Loading.** Ship the results of expensive start-up generation as files made
+  on the PC (big-endian, read straight into place); the SD card reads at about
+  15 MB/s. For long loads, work on a thread and redraw from the main thread.
 - **Cemu's timings mislead.** It overstated the library `sqrt` about seven
   times. Take timings on hardware; `./wiiu log` shows a game's `SDL_Log` lines
   live.
@@ -254,7 +261,9 @@ Measured on a real Wii U:
 - `thread_local` does not link. `OSSetThreadSpecific` gives each thread its own
   slot instead. Do not key per-thread data on `OSGetCoreId()`, and do not wait
   in a loop for a thread to arrive on a core after `OSSetThreadAffinity`; that
-  froze the console now and then.
+  froze the console now and then. Three busy workers, one pinned to each core,
+  hung it outright; one worker on core 0 and a helper on core 2, with the main
+  thread left free, was stable. Threads running heavy C++ want a 4 MB stack.
 - Converting a huge float to `int` gives `INT_MAX` on PowerPC where x86 gives
   `INT_MIN`, so a stray value a PC build hides can crash here. A
   `std::set_terminate` handler in `port_main` that logs the exception's
@@ -295,7 +304,8 @@ is the `GAME_DIR` cache variable in its `CMakeLists.txt`.
   gamepad support.
 - **`ports/race`**: Low Poly Race, from the Wii U fork `../low-poly-race-wiiu`.
   An adaptation, not a faithful port: the full game is too heavy for the
-  console, so the fork cuts shaders and detail. No online play.
+  console, so the fork cuts shaders and precomputes track data. All 45 tracks
+  run with 10 cars. No online play. The fork's `wiiu/NOTES.md` has the details.
 - **`ports/descent`**: Descent, described below.
 
 ### Descent: an example of a retro PC game
