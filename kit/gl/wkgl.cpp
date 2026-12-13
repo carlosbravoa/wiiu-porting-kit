@@ -215,7 +215,7 @@ struct State {
     int unpackAlign = 4;
     bool scissorTest = false;
     int scissor[4] = {0, 0, FB_W, FB_H};
-    bool colorMask = true;
+    unsigned colorMask = 15; // GX2_CHANNEL_MASK_* bits: R=1 G=2 B=4 A=8
     GX2ColorBuffer dummyColor{}; // bound behind depth-only framebuffers
     float clearDepth = 1.0f;
     // HOME menu / closing: the console takes the screen away. From then on no GX2 call may be
@@ -252,6 +252,9 @@ struct State {
     int vp[4] = {0, 0, FB_W, FB_H};
     bool depthTest = false, depthMask = true, blend = false, cull = false, polyOffset = false;
     GLenum depthFunc = GL_LESS, blendSrc = GL_ONE, blendDst = GL_ZERO, cullFace = GL_BACK, frontFace = GL_CCW;
+    GLenum blendSrcA = GL_ONE, blendDstA = GL_ZERO, blendEq = GL_FUNC_ADD, blendEqA = GL_FUNC_ADD;
+    bool blendConstDirty = false;
+    float blendConst[4] = {0, 0, 0, 0};
     float polyFactor = 0, polyUnits = 0;
     bool dirtyRaster = true, dirtyViewport = true;
 
@@ -491,7 +494,22 @@ GX2BlendMode blendMode(GLenum f) {
     case GL_ONE_MINUS_DST_ALPHA: return GX2_BLEND_MODE_INV_DST_ALPHA;
     case GL_DST_COLOR: return GX2_BLEND_MODE_DST_COLOR;
     case GL_ONE_MINUS_DST_COLOR: return GX2_BLEND_MODE_INV_DST_COLOR;
+    case GL_SRC_ALPHA_SATURATE: return GX2_BLEND_MODE_SRC_ALPHA_SAT;
+    case GL_CONSTANT_COLOR: return GX2_BLEND_MODE_BLEND_FACTOR;
+    case GL_ONE_MINUS_CONSTANT_COLOR: return GX2_BLEND_MODE_INV_BLEND_FACTOR;
+    case GL_CONSTANT_ALPHA: return GX2_BLEND_MODE_CONSTANT_ALPHA;
+    case GL_ONE_MINUS_CONSTANT_ALPHA: return GX2_BLEND_MODE_INV_CONSTANT_ALPHA;
     default: return GX2_BLEND_MODE_ONE;
+    }
+}
+
+GX2BlendCombineMode blendCombine(GLenum eq) {
+    switch (eq) {
+    case GL_FUNC_SUBTRACT: return GX2_BLEND_COMBINE_MODE_SUB;
+    case GL_FUNC_REVERSE_SUBTRACT: return GX2_BLEND_COMBINE_MODE_REV_SUB;
+    case GL_MIN: return GX2_BLEND_COMBINE_MODE_MIN;
+    case GL_MAX: return GX2_BLEND_COMBINE_MODE_MAX;
+    default: return GX2_BLEND_COMBINE_MODE_ADD;
     }
 }
 
@@ -783,12 +801,17 @@ void applyState() {
     }
     if (S.dirtyRaster) {
         GX2SetDepthOnlyControl(S.depthTest, S.depthTest && S.depthMask, compareFunc(S.depthFunc));
-        bool writeColor = S.colorMask && curColor() != nullptr;
-        GX2SetColorControl(GX2_LOGIC_OP_COPY, S.blend ? 0xFF : 0, FALSE, writeColor);
-        GX2SetTargetChannelMasks(writeColor ? GX2_CHANNEL_MASK_RGBA : (GX2ChannelMask)0, (GX2ChannelMask)0, (GX2ChannelMask)0,
+        unsigned mask = curColor() ? S.colorMask : 0; // per channel (glColorMask), none behind depth-only framebuffers
+        GX2SetColorControl(GX2_LOGIC_OP_COPY, S.blend ? 0xFF : 0, FALSE, mask != 0);
+        GX2SetTargetChannelMasks((GX2ChannelMask)mask, (GX2ChannelMask)0, (GX2ChannelMask)0,
                                  (GX2ChannelMask)0, (GX2ChannelMask)0, (GX2ChannelMask)0, (GX2ChannelMask)0, (GX2ChannelMask)0);
-        GX2SetBlendControl(GX2_RENDER_TARGET_0, blendMode(S.blendSrc), blendMode(S.blendDst), GX2_BLEND_COMBINE_MODE_ADD,
-                           FALSE, blendMode(S.blendSrc), blendMode(S.blendDst), GX2_BLEND_COMBINE_MODE_ADD);
+        bool sepAlpha = S.blendSrcA != S.blendSrc || S.blendDstA != S.blendDst || S.blendEqA != S.blendEq;
+        GX2SetBlendControl(GX2_RENDER_TARGET_0, blendMode(S.blendSrc), blendMode(S.blendDst), blendCombine(S.blendEq),
+                           sepAlpha, blendMode(S.blendSrcA), blendMode(S.blendDstA), blendCombine(S.blendEqA));
+        if (S.blendConstDirty) {
+            GX2SetBlendConstantColor(S.blendConst[0], S.blendConst[1], S.blendConst[2], S.blendConst[3]);
+            S.blendConstDirty = false;
+        }
         bool cf = S.cull && (S.cullFace == GL_FRONT || S.cullFace == GL_FRONT_AND_BACK);
         bool cb = S.cull && (S.cullFace == GL_BACK || S.cullFace == GL_FRONT_AND_BACK);
         bool ccw = (S.frontFace == GL_CCW) != toTexture; // the Y flip reverses winding
@@ -1197,7 +1220,20 @@ GL_APICALL void GL_APIENTRY glEnable(GLenum cap) { setCap(cap, true); }
 GL_APICALL void GL_APIENTRY glDisable(GLenum cap) { setCap(cap, false); }
 GL_APICALL void GL_APIENTRY glDepthFunc(GLenum f) { S.depthFunc = f; S.dirtyRaster = true; }
 GL_APICALL void GL_APIENTRY glDepthMask(GLboolean m) { S.depthMask = m; S.dirtyRaster = true; }
-GL_APICALL void GL_APIENTRY glBlendFunc(GLenum s, GLenum d) { S.blendSrc = s; S.blendDst = d; S.dirtyRaster = true; }
+GL_APICALL void GL_APIENTRY glBlendFunc(GLenum s, GLenum d) {
+    S.blendSrc = S.blendSrcA = s; S.blendDst = S.blendDstA = d; S.dirtyRaster = true;
+}
+GL_APICALL void GL_APIENTRY glBlendFuncSeparate(GLenum s, GLenum d, GLenum sa, GLenum da) {
+    S.blendSrc = s; S.blendDst = d; S.blendSrcA = sa; S.blendDstA = da; S.dirtyRaster = true;
+}
+GL_APICALL void GL_APIENTRY glBlendEquation(GLenum eq) { S.blendEq = S.blendEqA = eq; S.dirtyRaster = true; }
+GL_APICALL void GL_APIENTRY glBlendEquationSeparate(GLenum eq, GLenum eqA) {
+    S.blendEq = eq; S.blendEqA = eqA; S.dirtyRaster = true;
+}
+GL_APICALL void GL_APIENTRY glBlendColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a) {
+    S.blendConst[0] = r; S.blendConst[1] = g; S.blendConst[2] = b; S.blendConst[3] = a;
+    S.blendConstDirty = true; S.dirtyRaster = true;
+}
 GL_APICALL void GL_APIENTRY glCullFace(GLenum m) { S.cullFace = m; S.dirtyRaster = true; }
 GL_APICALL void GL_APIENTRY glFrontFace(GLenum m) { S.frontFace = m; S.dirtyRaster = true; }
 GL_APICALL void GL_APIENTRY glPolygonOffset(GLfloat factor, GLfloat units) {
@@ -1224,7 +1260,7 @@ GL_APICALL void GL_APIENTRY glScissor(GLint x, GLint y, GLsizei w, GLsizei h) {
     S.scissor[0] = x; S.scissor[1] = y; S.scissor[2] = w; S.scissor[3] = h; S.dirtyViewport = true;
 }
 GL_APICALL void GL_APIENTRY glColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a) {
-    S.colorMask = r || g || b || a; S.dirtyRaster = true;
+    S.colorMask = (r ? 1 : 0) | (g ? 2 : 0) | (b ? 4 : 0) | (a ? 8 : 0); S.dirtyRaster = true;
 }
 GL_APICALL void GL_APIENTRY glFlush(void) { if (S.ready && !S.background) GX2Flush(); }
 GL_APICALL void GL_APIENTRY glFinish(void) { if (S.ready && !S.background) GX2DrawDone(); }
