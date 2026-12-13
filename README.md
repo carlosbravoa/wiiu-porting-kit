@@ -230,3 +230,20 @@ game's shader of that name (same hash), for showing intermediate values.
 
 The full porting recipe and the list of known traps is the
 `sdl-wiiu-porting` skill (`~/.claude/skills/sdl-wiiu-porting/SKILL.md`).
+
+## Licence
+
+The kit is under the MIT licence (see `LICENSE`). A few files in this
+repository are not the kit's own and keep their terms:
+
+- `kit/gl/include/` — OpenGL ES and KHR headers, (c) The Khronos Group, MIT.
+- `installer/font/` — DejaVu fonts, under `installer/font/LICENSE-DejaVu.txt`.
+- `kit/cemu-autoshot.patch` — a change to Cemu's source, under Cemu's
+  licence, MPL-2.0.
+- `ports/*/hbl-icon.png`, `ports/*/shaders/` and other game-derived files in
+  `ports/` — these belong to each game and follow that game's licence, as do
+  the games themselves, which are not part of this repository.
+
+Programs built with the kit link wut and the Wii U port of SDL2 (both zlib
+licence). CafeGLSL, devkitPro and Cemu are downloaded separately under their
+own licences.
