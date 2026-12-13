@@ -33,11 +33,12 @@ set(RACE_OPT "-O2" CACHE STRING "Optimisation flags for the game's sources")
 separate_arguments(_race_opt NATIVE_COMMAND "${RACE_OPT}")
 target_compile_options(race PRIVATE ${_race_opt} -Wno-unused-parameter)
 if(WIIU)
-    # aero.cpp and track.cpp keep scratch vectors in `static thread_local` variables. An .rpx
-    # cannot hold thread-local data (elf2rpl: "Unsupported relocation type 70/72", whatever
-    # -ftls-model says), so there they become plain statics. That is only safe while one
-    # thread at a time runs that code: port_main.cpp sets LPR_THREADS=1 for the terrain build.
-    set_source_files_properties(${GAME_DIR}/src/physics/aero.cpp ${GAME_DIR}/src/track/track.cpp
+    # aero.cpp keeps scratch vectors in `static thread_local` variables. An .rpx cannot hold
+    # thread-local data (elf2rpl: "Unsupported relocation type 70/72", whatever -ftls-model
+    # says), so there they become plain statics: safe, only the game's own thread steps the
+    # cars. track.cpp's, which the terrain build's worker threads use, are one a core in the
+    # fork (LPR_SCRATCH).
+    set_source_files_properties(${GAME_DIR}/src/physics/aero.cpp
         PROPERTIES COMPILE_DEFINITIONS thread_local=)
 endif()
 # The issue-report service is left out of the console build (no URL, no token).
@@ -84,4 +85,7 @@ wiiukit_setup(race
     HBL_ICON ${CMAKE_CURRENT_SOURCE_DIR}/hbl-icon.png)
 target_link_libraries(race PRIVATE z)
 wiiukit_use_gl(race)
-wiiukit_gl_shaders(race SOURCES ${GAME_DIR}/src/render/render.cpp ${GAME_DIR}/src/render/ui.cpp)
+# every pair by name: the fork's light main shaders (render.cpp, FS_LITE) share vertex and pixel halves
+wiiukit_gl_shaders(race SOURCES ${GAME_DIR}/src/render/render.cpp ${GAME_DIR}/src/render/ui.cpp
+    PAIRS VS_MAIN:FS_MAIN VS_DEPTH:FS_DEPTH VS_SKY:FS_SKY VS_UI:FS_UI
+          VS_LITE:FS_LITE VS_LITE:FS_LITED VS_MAIN:FS_LITE VS_LITE:FS_DAY VS_NIGHT:FS_NIGHT VS_NIGHT:FS_NIGHTF)
