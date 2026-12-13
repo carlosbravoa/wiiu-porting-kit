@@ -14,6 +14,7 @@ an empty file sd:/wiiu/wiiukit-remote on the console's SD card.
   key NAME down|up|press [MS]   SDL key names: Return Escape Left Space A ...
   touch X Y [MS]           tap at window pixel X,Y
   finger X Y [MS]          touch the GamePad screen at pixel X,Y (of 854x480)
+  drag X0 Y0 X1 Y1 [MS]    drag a finger across the GamePad screen
   wait MS                  pause between commands
   log                      print the game's log lines since the last `log`
   set [NAME VALUE]         set a switch in the game (no args: list them). wkgl's:

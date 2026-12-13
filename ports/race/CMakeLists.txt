@@ -4,8 +4,9 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Wii U port of Low Poly Race (low-poly-race). The game's sources are compiled
-# as-is from its own repository; nothing there is modified.
-set(GAME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../low-poly-race" CACHE PATH "low-poly-race checkout")
+# from its Wii U fork (branch wiiu of low-poly-race, a repository of its own): the adaptation to the
+# console lives there, upstream is not touched.
+set(GAME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../low-poly-race-wiiu" CACHE PATH "Low Poly Race Wii U fork (branch wiiu of low-poly-race)")
 get_filename_component(GAME_DIR "${GAME_DIR}" ABSOLUTE)
 include(${CMAKE_CURRENT_SOURCE_DIR}/../../kit/wiiukit.cmake)
 
@@ -21,11 +22,16 @@ set(NET_SRC protocol server client mirror beacon predictor session)
 list(TRANSFORM NET_SRC PREPEND ${GAME_DIR}/src/net/)
 list(TRANSFORM NET_SRC APPEND .cpp)
 
-add_executable(race port_main.cpp issue_upload_stub.cpp ${GAME_SRC} ${NET_SRC} ${GAME_DIR}/third_party/enet/enet.c)
+add_executable(race port_main.cpp issue_upload_stub.cpp ${GAME_SRC} ${NET_SRC} ${GAME_DIR}/third_party/enet/enet.c
+    ${GAME_DIR}/wiiu/bench.cpp ${GAME_DIR}/wiiu/fastmath.cpp)
 target_include_directories(race PRIVATE
     ${GAME_DIR}/src/physics ${GAME_DIR}/src/track ${GAME_DIR}/src/race ${GAME_DIR}/src/audio
-    ${GAME_DIR}/src/net ${GAME_DIR}/src/render ${GAME_DIR}/src/app ${GAME_DIR}/third_party/enet)
-target_compile_options(race PRIVATE -O2 -ffp-contract=off -Wno-unused-parameter)
+    ${GAME_DIR}/src/net ${GAME_DIR}/src/render ${GAME_DIR}/src/app ${GAME_DIR}/third_party/enet ${GAME_DIR}/wiiu)
+# Upstream builds with -ffp-contract=off so an online client steps the physics bit for bit like the
+# server. The console build has no online play: fused multiply-adds are allowed there.
+set(RACE_OPT "-O2" CACHE STRING "Optimisation flags for the game's sources")
+separate_arguments(_race_opt NATIVE_COMMAND "${RACE_OPT}")
+target_compile_options(race PRIVATE ${_race_opt} -Wno-unused-parameter)
 if(WIIU)
     # aero.cpp and track.cpp keep scratch vectors in `static thread_local` variables. An .rpx
     # cannot hold thread-local data (elf2rpl: "Unsupported relocation type 70/72", whatever
@@ -62,6 +68,13 @@ target_compile_options(race PRIVATE "SHELL:-include ${WIIUKIT_DIR}/wiiukit_pads.
 set(RACE_ARGS "" CACHE STRING "Command-line flags passed to the game (testing)")
 if(RACE_ARGS)
     target_compile_definitions(race PRIVATE RACE_ARGS="${RACE_ARGS}")
+endif()
+# The fork's stage timers (src/physics/stage_clock.h), and optionally its timed race without a
+# screen, run before the game starts: -DRACE_BENCH="kestrel_park 10 30" (track, cars, seconds).
+target_compile_definitions(race PRIVATE LPR_STAGE_CLOCK)
+set(RACE_BENCH "" CACHE STRING "Run the fork's bench at start: \"TRACK CARS SECONDS\"")
+if(RACE_BENCH)
+    target_compile_definitions(race PRIVATE RACE_BENCH="${RACE_BENCH}")
 endif()
 
 wiiukit_setup(race

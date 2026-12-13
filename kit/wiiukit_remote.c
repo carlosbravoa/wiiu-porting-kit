@@ -469,6 +469,23 @@ static void handle(int fd, char *line) {
         e.type = SDL_FINGERUP;
         SDL_PushEvent(&e);
         sendf(fd, "ok\n");
+    } else if (!strcmp(cmd, "drag")) {     /* drag X0 Y0 X1 Y1 [MS]: a finger moving across the GamePad screen */
+        int v[5] = {0, 0, 0, 0, 400};
+        sscanf(line, "%*s %d %d %d %d %d", &v[0], &v[1], &v[2], &v[3], &v[4]);
+        SDL_Event e;
+        SDL_zero(e);
+        e.tfinger.touchId = 1; e.tfinger.fingerId = 1; e.tfinger.pressure = 1.0f;
+        int steps = v[4] / 20 > 1 ? v[4] / 20 : 1;
+        for (int i = 0; i <= steps; i++) {
+            e.type = i == 0 ? SDL_FINGERDOWN : SDL_FINGERMOTION;
+            e.tfinger.x = ((float)v[0] + (float)(v[2] - v[0]) * (float)i / (float)steps) / 854.0f;
+            e.tfinger.y = ((float)v[1] + (float)(v[3] - v[1]) * (float)i / (float)steps) / 480.0f;
+            SDL_PushEvent(&e);
+            SDL_Delay(20);
+        }
+        e.type = SDL_FINGERUP;
+        SDL_PushEvent(&e);
+        sendf(fd, "ok\n");
     } else if (!strcmp(cmd, "log")) {
         SDL_LockMutex(log_lock);
         int n = log_count, start = (log_head - log_count + LOG_LINES) % LOG_LINES;

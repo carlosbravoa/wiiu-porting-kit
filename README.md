@@ -96,7 +96,7 @@ set by `wiiukit.cmake`), so this works for SDL_Renderer and OpenGL games alike. 
 touchscreen comes as `wk_touch_pressed` / `wk_touch_held` (from SDL's finger events).
 Descent uses it for a live automap and a touch keyboard (`ports/descent`).
 
-Testing: `remote finger X Y` touches the GamePad screen. Cemu cannot show a
+Testing: `remote finger X Y` touches the GamePad screen, `remote drag X0 Y0 X1 Y1` drags across it. Cemu cannot show a
 CPU-written scan buffer on its own ("todo" in its scan-buffer copy); the kit's Cemu
 patch adds `CEMU_AUTOSHOT_DRC=1`, which makes Cemu's main window show the GamePad
 output and accept such buffers, so `CEMU_AUTOSHOT_DRC=1 ./wiiu shots ...` captures it.
